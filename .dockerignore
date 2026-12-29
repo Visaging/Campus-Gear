@@ -1,0 +1,60 @@
+# Docker build context hygiene for infra/docker/Dockerfile.api and
+# Dockerfile.worker (both use the repo root as context and COPY only Cargo
+# manifests + crates/ + services/).
+.git
+.gitignore
+.github
+.vscode
+.idea
+
+# Rust build artifacts (large; rebuilt inside the image)
+target
+**/target
+
+# Node / web / mobile (not needed by the Rust images)
+node_modules
+**/node_modules
+.next
+**/.next
+out
+**/out
+.expo
+**/.expo
+dist
+**/dist
+web-build
+**/web-build
+
+# Local data, backups, models, generated files
+data
+**/data
+graphify-out
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets and local env files (never bake into images)
+.env
+**/.env
+.env.*
+**/.env.*
+!**/.env.example
+
+# Logs and editor scratch
+*.log
+**/*.rs.bak
+.DS_Thumbs
+
+# Documentation / assets not used by the Dockerfiles
+apps
+design_plan.md
+design_execution_log.md
+EXECUTION_PLAN.md
+execution_log.md
+IDEAS.md
+PLAN.md
+PROMPT_CAMPUS_GEAR.md
+VERIFICATION.md
+landing-page.html
+portal-feeder-original.html

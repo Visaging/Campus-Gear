@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Campus Gear — Your College Companion</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">
+    globalThis.tailwind = globalThis.tailwind || {};
+    globalThis.tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'light-background': '#f8fafc',
+            'light-on-background': '#0f172a',
+            'light-surface': '#ffffff',
+            'light-on-surface': '#0f172a',
+            'light-muted': '#64748b',
+            'light-primary': '#4f46e5',
+            'light-on-primary': '#ffffff',
+            'light-primary-hover': '#4338ca',
+            'light-accent-bg': '#eef2ff',
+            'light-on-accent-bg': '#3730a3',
+            'light-secondary': '#0ea5e9',
+            'light-on-secondary': '#333333',
+            'light-border': '#e2e8f0',
+            'light-success': '#059669',
+            'light-on-success': '#1C1C1C',
+            'light-warning': '#d97706',
+            'light-on-warning': '#2A2A2A',
+            'light-error': '#dc2626',
+            'light-on-error': '#ffffff',
+            'dark-background': '#0f172a',
+            'dark-on-background': '#f8fafc',
+            'dark-surface': '#1e1e2e',
+            'dark-on-surface': '#f8fafc',
+            'dark-muted': '#94a3b8',
+            'dark-primary': '#818cf8',
+            'dark-on-primary': '#0f172a',
+            'dark-primary-hover': '#6366f1',
+            'dark-accent-bg': '#312e81',
+            'dark-on-accent-bg': '#e0e7ff',
+            'dark-secondary': '#22d3ee',
+            'dark-on-secondary': '#0f172a',
+            'dark-border': '#334155',
+            'dark-success': '#34d399',
+            'dark-on-success': '#0f172a',
+            'dark-warning': '#fbbf24',
+            'dark-on-warning': '#0f172a',
+            'dark-error': '#f87171',
+            'dark-on-error': '#0f172a',
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            display: ['Inter', 'system-ui', 'sans-serif'],
+          },
+          borderRadius: {
+            'xl': '24px',
+            '2xl': '32px',
+          },
+          boxShadow: {
+            'card': '0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03)',
+            'card-hover': '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
+            'glow': '0 0 40px rgba(79, 70, 229, 0.15)',
+          },
+          animation: {
+            'fade-in': 'fadeIn 0.6s ease-out forwards',
+            'slide-up': 'slideUp 0.6s ease-out forwards',
+            'float': 'float 6s ease-in-out infinite',
+            'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+          },
+          keyframes: {
+            fadeIn: {
+              '0%': { opacity: '0' },
+              '100%': { opacity: '1' },
+            },
+            slideUp: {
+              '0%': { opacity: '0', transform: 'translateY(20px)' },
+              '100%': { opacity: '1', transform: 'translateY(0)' },
+            },
+            float: {
+              '0%, 100%': { transform: 'translateY(0)' },
+              '50%': { transform: 'translateY(-10px)' },
+            },
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    .glass {
+      background: rgba(255, 255, 255, 0.7);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+    }
+    .dark .glass {
+      background: rgba(30, 30, 46, 0.7);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .gradient-text {
+      background: linear-gradient(135deg, #4f46e5 0%, #0ea5e9 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .dark .gradient-text {
+      background: linear-gradient(135deg, #818cf8 0%, #22d3ee 100%);
+    }
+    .hero-gradient {
+      background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 50%, #f8fafc 100%);
+    }
+    .dark .hero-gradient {
+      background: linear-gradient(135deg, #0f172a 0%, #1e1e2e 50%, #0f172a 100%);
+    }
+    .module-card {
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .module-card:hover {
+      transform: translateY(-8px);
+      box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+      border-color: #4f46e5;
+    }
+    .dark .module-card:hover {
+      border-color: #818cf8;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-light-background text-light-on-background transition-colors duration-300 dark:bg-dark-background dark:text-dark-on-background selection:bg-light-primary/30 dark:selection:bg-dark-primary/30">
+
+  <!-- Navigation -->
+  <nav class="fixed top-0 left-0 right-0 z-50 glass">
+    <div class="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+      <div class="flex items-center gap-3 cursor-pointer group">
+        <div class="w-10 h-10 rounded-xl bg-light-primary flex items-center justify-center text-light-on-primary font-bold text-lg group-hover:rotate-12 transition-transform duration-300">
+          CG
+        </div>
+        <span class="text-xl font-bold text-light-on-background tracking-tight">Campus Gear</span>
+      </div>
+      <div class="hidden md:flex items-center gap-8">
+        <a href="#" class="text-light-muted hover:text-light-primary transition-colors font-medium text-sm">Modules</a>
+        <a href="#" class="text-light-muted hover:text-light-primary transition-colors font-medium text-sm">How It Works</a>
+        <a href="#" class="text-light-muted hover:text-light-primary transition-colors font-medium text-sm">Pricing</a>
+        <a href="#" class="text-light-muted hover:text-light-primary transition-colors font-medium text-sm">About</a>
+      </div>
+      <div class="flex items-center gap-4">
+        <button class="px-5 py-2.5 rounded-xl border border-light-border text-light-muted hover:bg-light-secondary-light hover:text-dark font-medium transition-all flex items-center gap-2">
+          Dark Mode
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>
+        </button>
+        <a href="#" class="px-5 py-2.5 rounded-xl bg-light-primary text-light-on-primary font-medium hover:bg-light-primary-hover transition-all shadow-glow">
+          Connect CUIMS
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero Section -->
+  <section class="pt-32 pb-20 px-6">
+    <div class="max-w-7xl mx-auto">
+      <div class="text-center max-w-3xl mx-auto fade-in">
+        <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-light-accent-bg text-light-primary font-semibold text-sm mb-6 block mx-auto animate-pulse-slow">
+          <span class="w-2 h-2 rounded-full bg-light-primary animate-pulse"></span>
+          Now supporting all 15 college modules
+        </span>
+        <h1 class="text-5xl md:text-7xl font-extrabold text-light-on-background leading-tight mb-8 tracking-tight">
+          Conquer college life with <br>
+          <span class="gradient-text">Campus Gear</span>
+        </h1>
+        <p class="text-lg md:text-xl text-light-muted mb-10 max-w-2xl mx-auto leading-relaxed">
+          The ultimate college companion app. Connect your CUIMS portal, track your streak, master past papers, build your resume, and find gigs — all in one organized, lightning-fast place.
+        </p>
+        <div class="flex flex-col sm:flex-row items-center justify-center gap-4 slide-up" style="animation-delay: 0.2s;">
+          <a href="#" class="px-8 py-4 rounded-2xl bg-light-primary text-light-on-primary font-bold text-lg hover:bg-light-primary-hover hover:shadow-glow hover:shadow-light-primary/40 transition-all duration-300 transform hover:-translate-y-1 flex items-center justify-center gap-2">
+            Connect CUIMS
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
+          </a>
+          <a href="#" class="px-8 py-4 rounded-2xl border border-light-border bg-transparent text-light-on-surface font-bold text-lg hover:bg-light-accent-bg hover:text-light-primary hover:border-light-primary transition-all duration-300 transform hover:-translate-y-1 flex items-center justify-center gap-2">
+            Explore Modules
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+          </a>
+        </div>
+      </div>
+
+      <!-- Hero Visual -->
+      <div class="mt-16 relative fade-in" style="animation-delay: 0.4s;">
+        <div class="absolute -inset-1 bg-gradient-to-r from-light-primary to-light-secondary rounded-3xl blur opacity-30 dark:from-dark-primary dark:to-dark-secondary"></div>
+        <div class="relative rounded-3xl overflow-hidden border border-light-border bg-light-surface shadow-card">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 p-8">
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v1m-6 0a2 2 0 002-2h2a2 2 0 002 2v1m-6 0a2 2 0 012-2h2a2 2 0 012 2v1m4-11a2 2 0 100-4h-2a2 2 0 00-2 2zm0 0v4m0 0H5a2 2 0 01-2-2V5a2 2 0 012-2h2a2 2 0 012 2v2m0 0l-2 2m2-2 2 2"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">CUIMS Portal</p>
+            </div>
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">PYQ Oracle</p>
+            </div>
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">VivaBot</p>
+            </div>
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4 4m4-4-4-4M8 12l-4 4m4-4-4-4m12 8l-4-4m4 4L16 8"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">Streak</p>
+            </div>
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 005.586 13H4"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">First Resume</p>
+            </div>
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v1m-6 0a2 2 0 002-2h2a2 2 0 002 2v1m-6 0a2 2 0 012-2h2a2 2 0 012 2v1m4-11a2 2 0 100-4h-2a2 2 0 00-2 2zm0 0v4m0 0H5a2 2 0 01-2-2V5a2 2 0 012-2h2a2 2 0 012 2v2m0 0l-2 2m2-2 2 2"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">GigStart</p>
+            </div>
+            <div class="bg-light-accent-bg rounded-2xl p-4 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-xl bg-white p-2 shadow-sm flex items-center justify-center">
+                <svg class="w-6 h-6 text-light-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 05a2 2 0 012-2h1a2 2 0 012 2v0a2 2 0 01-2 2H5a2 2 0 01-2-2zm0 0V5a2 2 0 012-2h1a2 2 0 012 2v0a2 2 0 01-2 2H5a2 2 0 01-2-2zM7 10a2 2 0 012 2v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 012-2zm0 0v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 012-2zM12 10a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2a2 2 0 012-2zM12 10v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2a2 2 0 012-2zm7-5h1a2 2 0 012 2v0a2 2 0 01-2 2h-1a2 2 0 01-2-2v0a2 2 0 012-2zm0 0v0a2 2 0 012 2v0a2 2 0 01-2 2v0a2 2 0 012-2zM5 17a2 2 0 012-2h1a2 2 0 012 2v0a2 2 0 01-2 2H5a2 2 0 01-2-2zm0 0v0a2 2 0 012-2h1a2 2 0 012 2v0a2 2 0 01-2 2H5a2 2 0 01-2-2zM12 17a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2a2 2 0 012-2zM12 17v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2a2 2 0 012-2zm7-5h1a2 2 0 012 2v0a2 2 0 01-2 2h-1a2 2 0 01-2-2v0a2 2 0 012-2zm0 0v0a2 2 0 012 2v0a2 2 0 01-2 2v0a2 2 0 012-2z"></path></svg>
+              </div>
+              <p class="text-xs font-medium text-light-muted mt-2">CampusMap</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="py-20 px-6 bg-light-surface border-y border-light-border dark:bg-dark-surface dark:border-dark-border">
+    <div class="max-w-7xl mx-auto">
+      <div class="text-center mb-16 slide-up">
+        <h2 class="text-3xl md:text-4xl font-bold text-light-on-background mb-4">Everything you need, in one app</h2>
+        <p class="text-light-muted max-w-2xl mx-auto">From your CUIMS portal to your first internship, Campus Gear puts your college essentials where you can reach them.</p>
+      </div>
+      <div class="grid md:grid-cols-3 gap-8">
+        <div class="p-8 rounded-3xl bg-light-background border border-light-border hover:border-light-primary/50 transition-colors dark:bg-dark-background dark:border-dark-border">
+          <div class="w-14 h-14 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-6 font-bold text-2xl">
+            🔐
+          </div>
+          <h3 class="text-xl font-bold text-light-on-background mb-3">Unified Sign-In</h3>
+          <p class="text-light-muted">One CUIMS login — no separate Campus Gear account. Connect once, stay logged in across web and mobile.</p>
+        </div>
+        <div class="p-8 rounded-3xl bg-light-background border border-light-border hover:border-light-secondary/50 transition-colors dark:bg-dark-background dark:border-dark-border">
+          <div class="w-14 h-14 rounded-2xl bg-light-secondary/10 text-light-secondary flex items-center justify-center mb-6 font-bold text-2xl">
+            ⚡
+          </div>
+          <h3 class="text-xl font-bold text-light-on-background mb-3">15 Modules</h3>
+          <p class="text-light-muted">PYQ Oracle, VivaBot, Streak, First Resume, GigStart, CampusMap, and more — all built for college life.</p>
+        </div>
+        <div class="p-8 rounded-3xl bg-light-background border border-light-border hover:border-light-primary/50 transition-colors dark:bg-dark-background dark:border-dark-border">
+          <div class="w-14 h-14 rounded-2xl bg-light-primary/10 text-light-primary flex items-center justify-center mb-6 font-bold text-2xl">
+            📱
+          </div>
+          <h3 class="text-xl font-bold text-light-on-background mb-3">Web & Mobile</h3>
+          <p class="text-light-muted">Same data, same experience. Start on the website, continue on the Expo mobile app.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Module Grid -->
+  <section class="py-20 px-6">
+    <div class="max-w-7xl mx-auto">
+      <div class="flex items-center justify-between mb-12 slide-up">
+        <div>
+          <h2 class="text-3xl md:text-4xl font-bold text-light-on-background">Explore all modules</h2>
+          <p class="text-light-muted mt-2">15 tools built for every part of college life</p>
+        </div>
+        <a href="#" class="text-light-primary font-medium hover:text-light-primary-hover transition-colors">View all →</a>
+      </div>
+      <div class="grid md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <!-- Module cards will be populated by the frontend -->
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            📚
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">PYQ Oracle</h4>
+          <p class="text-xs text-light-muted">Past papers & solutions</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            💬
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">VivaBot</h4>
+          <p class="text-xs text-light-muted">Viva voce preparation</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🔥
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">Streak</h4>
+          <p class="text-xs text-light-muted">Daily habit tracker</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🍞
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">ToastTech</h4>
+          <p class="text-xs text-light-muted">Campus announcements</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🗺️
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">GapMap</h4>
+          <p class="text-xs text-light-muted">Study gap analysis</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🐚
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">ShellQuest</h4>
+          <p class="text-xs text-light-muted">Command line practice</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            📡
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">Opportunity Radar</h4>
+          <p class="text-xs text-light-muted">Internships & jobs</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🎫
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">StudentPass</h4>
+          <p class="text-xs text-light-muted">Student discounts</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            📄
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">First Resume</h4>
+          <p class="text-xs text-light-muted">Resume builder</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            💼
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">GigStart</h4>
+          <p class="text-xs text-light-muted">Student gigs</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🏗️
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">BuildSprint</h4>
+          <p class="text-xs text-light-muted">Project hackathons</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            📍
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">CampusMap</h4>
+          <p class="text-xs text-light-muted">Navigate campus</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🎯
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">Campus Guessr</h4>
+          <p class="text-xs text-light-muted">Campus trivia</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            📅
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">CampusCal</h4>
+          <p class="text-xs text-light-muted">Academic calendar</p>
+        </div>
+        <div class="module-card p-6 rounded-3xl border border-light-border bg-light-surface hover:bg-light-background cursor-pointer group">
+          <div class="w-12 h-12 rounded-2xl bg-light-accent-bg text-light-primary flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+            🔌
+          </div>
+          <h4 class="font-bold text-light-on-background mb-1">Portal Feeder</h4>
+          <p class="text-xs text-light-muted">CUIMS sync & import</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="py-20 px-6 slide-up">
+    <div class="max-w-4xl mx-auto text-center">
+      <div class="relative rounded-3xl overflow-hidden bg-gradient-to-r from-light-primary to-light-secondary p-1 dark:from-dark-primary dark:to-dark-secondary">
+        <div class="relative rounded-3xl bg-light-background dark:bg-dark-surface p-12">
+          <h2 class="text-3xl md:text-4xl font-bold text-light-on-background mb-4">Ready to gear up?</h2>
+          <p class="text-light-muted mb-8 max-w-xl mx-auto">Connect your CUIMS portal and unlock all 15 modules. No separate account needed.</p>
+          <a href="#" class="px-8 py-4 rounded-2xl bg-light-primary text-light-on-primary font-bold text-lg hover:bg-light-primary-hover transition-all shadow-glow">
+            Connect CUIMS →
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="py-12 px-6 border-t border-light-border dark:border-dark-border">
+    <div class="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg bg-light-primary flex items-center justify-center text-light-on-primary font-bold">
+          CG
+        </div>
+        <span class="font-bold text-light-on-background">Campus Gear</span>
+      </div>
+      <p class="text-light-muted text-sm">Built for college students. No ads, no separate login.</p>
+      <div class="flex items-center gap-6 text-sm text-light-muted">
+        <a href="#" class="hover:text-light-primary transition-colors">Privacy</a>
+        <a href="#" class="hover:text-light-primary transition-colors">Terms</a>
+        <a href="#" class="hover:text-light-primary transition-colors">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+</body>
+</html>
+</file>

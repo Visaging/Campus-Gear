@@ -1,0 +1,47 @@
+# Render Blueprint for the Project Idk API (Phase C card-free fallback).
+#
+# Deploy: push this repo to GitHub, then in Render choose
+#   New + → Blueprint → select the repo.
+# Render prompts for the `sync: false` secrets below. Required:
+#   DATABASE_URL      libsql://<db>-<org>.turso.io  (Turso, Mumbai aws-ap-south-1)
+#   TURSO_AUTH_TOKEN  Turso database token
+#   JWT_SECRET        32+ byte random string
+#   PORTAL_CRED_KEY   64 hex chars (must match the GitHub Actions worker secret)
+#
+# The service is exposed at https://<service-name>.onrender.com with automatic
+# HTTPS. Free instances sleep after 15 minutes of inactivity and cold-start on
+# the next request. PORT is injected by Render; do not set it here.
+# With IDK_ENV=production the API refuses to start if JWT_SECRET, PORTAL_CRED_KEY,
+# DATABASE_URL, or (for a libsql:// URL) TURSO_AUTH_TOKEN is missing — check the
+# Render logs if the deploy fails its health check.
+#
+# Optional variables can be added in the Render dashboard after creation:
+#   GEMINI_API_KEY   Gemini fallback for PYQ OCR / Viva (otherwise OCR models or
+#                    text-based uploads only)
+#   GEMINI_MODEL     defaults to gemini-2.0-flash
+#   RUST_LOG         defaults to info
+
+services:
+  - type: web
+    name: campusgear-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./infra/docker/Dockerfile.api
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: IDK_ENV
+        value: production
+      - key: LOG_FORMAT
+        value: json
+      - key: RUST_LOG
+        value: info
+      - key: DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: PORTAL_CRED_KEY
+        sync: false

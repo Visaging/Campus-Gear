@@ -1,7 +1,7 @@
 # Free-Tier Verification Report — India Context (₹0 budget)
 
 **Verified against official docs as of:** 28 Dec 2026  
-**Workspace:** `c:\Users\aksha\OneDrive\Desktop\Idk\`  
+**Workspace:** `c:\Users\aksha\OneDrive\Desktop\Idk\` → Campus Gear  
 **Status:** draft for user decision — **not yet baked into PLAN.md**
 
 ---

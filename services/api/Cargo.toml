@@ -1,0 +1,39 @@
+[package]
+name = "api"
+description = "Rust axum REST API for Project Idk"
+edition = "2021"
+
+[dependencies]
+axum = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+chrono = { workspace = true }
+libsql = { workspace = true }
+jsonwebtoken = { workspace = true }
+chacha20poly1305 = { workspace = true }
+rand = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+idk_core = { path = "../../crates/core" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+validator = { workspace = true }
+bcrypt = { workspace = true }
+hex = { workspace = true }
+reqwest = { workspace = true }
+base64 = { workspace = true }
+once_cell = { workspace = true }
+regex-lite = { workspace = true }
+scraper = { workspace = true }
+pdf-extract = { workspace = true }
+image = { workspace = true }
+ocrs = { workspace = true }
+rten = { workspace = true }
+
+[dev-dependencies]
+# `util` provides ServiceExt::oneshot for integration tests.
+tower = { workspace = true, features = ["util"] }

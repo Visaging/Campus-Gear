@@ -1,4 +1,4 @@
-# PLAN.md — Technical Plan (working title: "Project Idk")
+# PLAN.md — Technical Plan (working title: "Campus Gear")
 
 > Goal: build **all 13 saved ideas + CampusCal + portal feeder** as **one platform** with **full feature parity on mobile app and website**, written **Rust-first**, running on **free tiers only**.
 > Status: draft for review · 28 Dec 2026
@@ -12,7 +12,7 @@
 - **Constraints**:
   - Solo student, Windows dev machine, **₹0 budget** → free tiers only.
   - **Rust wherever possible** (API, workers, domain logic, PDF, OCR, scraping).
-  - Portal login is a *feeder* — never the product (Collegia owns that lane).
+  - Portal credentials are the *only* sign-in. Connecting CUIMS IS signing into Campus Gear. (Like Collegia — no separate email/password Campus Gear account.)
   - No in-class phone use required; every module must be solo-usable instantly.
 
 ---
@@ -126,7 +126,7 @@ flowchart TB
 ## 5. Monorepo layout
 
 ```
-Idk/
+Campus Gear/
 ├─ IDEAS.md                  # idea shelf (source of truth for features)
 ├─ PLAN.md                   # this document
 ├─ apps/
@@ -305,7 +305,7 @@ Setup checklist:
 
 | Decision | Choice | Notes |
 |---|---|---|
-| **Platform name** | Project Idk | Keep placeholder |
+| **Platform name** | Campus Gear | Formerly "Project Idk" |
 | **Your college's portal** | CUIMS (Chandigarh University) | First adapter target |
 | **Hosting** | Oracle Always Free VM (2 vCPU / 12 GB) | Card verification needed; Indian Visa/MC debit OK; fallback: Render + GitHub Actions |
 | **Object storage** | Oracle Object Storage 20 GB (on VM) | No extra card; R2 as backup if Oracle storage insufficient |

@@ -1,0 +1,142 @@
+name: Worker
+
+on:
+  schedule:
+    - cron: '0 1 * * *'      # portal-sync — daily
+    - cron: '0 2,14 * * *'   # scrape-opportunities — twice daily
+    - cron: '30 2 * * *'     # ocr-pipeline — daily sweep of pending uploads
+    - cron: '0 */6 * * *'    # send-reminders — every 6 hours
+    - cron: '0 3 * * *'      # generate-pdfs — daily
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Worker command to run
+        type: choice
+        default: all
+        options:
+          - all
+          - portal-sync
+          - scrape-opportunities
+          - ocr-pipeline
+          - send-reminders
+          - generate-pdfs
+
+concurrency:
+  group: worker-${{ github.event.schedule || github.event.inputs.command }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-worker-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build worker
+        run: cargo build -p worker --release
+
+      - name: Resolve worker command
+        id: plan
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            cmd="${{ github.event.inputs.command }}"
+          else
+            case "${{ github.event.schedule }}" in
+              '0 1 * * *') cmd="portal-sync" ;;
+              '0 2,14 * * *') cmd="scrape-opportunities" ;;
+              '30 2 * * *') cmd="ocr-pipeline" ;;
+              '0 */6 * * *') cmd="send-reminders" ;;
+              '0 3 * * *') cmd="generate-pdfs" ;;
+              *) cmd="all" ;;
+            esac
+          fi
+          echo "command=$cmd" >> "$GITHUB_OUTPUT"
+
+      - name: Validate worker secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          LIBSQL_AUTH_TOKEN: ${{ secrets.LIBSQL_AUTH_TOKEN }}
+          PORTAL_CRED_KEY: ${{ secrets.PORTAL_CRED_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DATABASE_URL:-}" ]; then
+            echo "::error::DATABASE_URL repository secret is required (libsql://<db>.turso.io for Phase C)"
+            exit 1
+          fi
+          case "$DATABASE_URL" in
+            libsql://*|https://*|http://*|wss://*|ws://*)
+              if [ -z "${TURSO_AUTH_TOKEN:-}" ] && [ -z "${LIBSQL_AUTH_TOKEN:-}" ]; then
+                echo "::error::TURSO_AUTH_TOKEN (or LIBSQL_AUTH_TOKEN) is required for a remote libSQL database"
+                exit 1
+              fi
+              ;;
+          esac
+          if [ -z "${PORTAL_CRED_KEY:-}" ]; then
+            echo "::error::PORTAL_CRED_KEY repository secret is required and must match the Render API value"
+            exit 1
+          fi
+
+      - name: Run worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          LIBSQL_AUTH_TOKEN: ${{ secrets.LIBSQL_AUTH_TOKEN }}
+          PORTAL_CRED_KEY: ${{ secrets.PORTAL_CRED_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          # Optional local OCR model directory (text-detection.rten / text-recognition.rten).
+          # When absent the worker degrades gracefully to Gemini vision or heuristics.
+          OCRS_MODEL_DIR: ${{ vars.OCRS_MODEL_DIR }}
+          PLACEMENT_RSS_URL: ${{ vars.PLACEMENT_RSS_URL }}
+          INTERNSHALA_LISTINGS_URL: ${{ vars.INTERNSHALA_LISTINGS_URL }}
+          LINKEDIN_JOBS_URL: ${{ vars.LINKEDIN_JOBS_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_BUCKET: ${{ vars.SUPABASE_BUCKET }}
+          PDF_OUTPUT_DIR: ./data/generated
+          LOG_FORMAT: json
+        run: |
+          set -euo pipefail
+          BIN=./target/release/worker
+          case "${{ steps.plan.outputs.command }}" in
+            all)
+              $BIN portal-sync
+              $BIN scrape-opportunities --source all
+              $BIN ocr-pipeline --status pending
+              $BIN send-reminders
+              $BIN generate-pdfs --kind all
+              ;;
+            portal-sync)
+              $BIN portal-sync
+              ;;
+            scrape-opportunities)
+              $BIN scrape-opportunities --source all
+              ;;
+            ocr-pipeline)
+              $BIN ocr-pipeline --status pending
+              ;;
+            send-reminders)
+              $BIN send-reminders
+              ;;
+            generate-pdfs)
+              $BIN generate-pdfs --kind all
+              ;;
+            *)
+              echo "Unknown worker command: ${{ steps.plan.outputs.command }}"
+              exit 1
+              ;;
+          esac

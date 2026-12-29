@@ -1,0 +1,5 @@
+packages:
+  - apps/app
+  - apps/site
+allowBuilds:
+  sharp: true

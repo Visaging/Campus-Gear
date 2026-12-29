@@ -1,0 +1,3 @@
+# Cloudflare Pages: runtime share links use the static /s/ shell.
+# The page reads the slug from window.location.pathname and fetches the API.
+/s/* /s/index.html 200

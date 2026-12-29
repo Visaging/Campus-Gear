@@ -1,8 +1,8 @@
-# Execution Plan — Project Idk (Phase 0 → Phase 1)
+# Execution Plan — Campus Gear (Phase 0 → Phase 1)
 
-**Status:** Awaiting Oracle confirmation  
+**Status:** Phases A–I complete; Phase C card-free deployment is prepared (Render Blueprint, Turso remote libSQL support, Cloudflare Pages static export, worker/CI fixes, smoke test, docs) — live deploy still requires the external accounts and secrets listed in `infra/scripts/DEPLOYMENT.md`  
 **Workspace:** `c:\Users\aksha\OneDrive\Desktop\Idk\`  
-**Machine:** Windows, PowerShell 5.1, Node 24.21, Rust 1.101 (GNU), Python 3.12, **no git installed**
+**Machine:** Windows, PowerShell 5.1, Node 24.21, Rust 1.101 (GNU), Python 3.12, git installed (`C:\Program Files\Git\cmd\git.exe`, not on default PATH)
 
 ---
 
@@ -21,7 +21,7 @@ All of this works on your local machine with zero infrastructure spend.
 
 ### A2. Scaffold Cargo workspace (Rust backend)
 ```
-Idk/
+Campus Gear/
 ├─ Cargo.toml              # workspace root
 ├─ crates/
 │  └─ core/
@@ -52,7 +52,7 @@ Idk/
 
 ### A3. Scaffold pnpm workspaces (TypeScript frontend)
 ```
-Idk/
+Campus Gear/
 ├─ package.json            # pnpm workspace root
 ├─ pnpm-workspace.yaml
 ├─ apps/
@@ -162,13 +162,212 @@ Switch to fully card-free fallback:
 
 ---
 
-## Phase D — Phase 1 (after platform core is done)
-1. PYQ Oracle (upload → ocrs → Gemini vision → cluster → syllabus match → mock PDF → share)
-2. GapMap (manual results entry first, portal later)
-3. Streak (quests, XP, boss-fight mocks)
-4. Portal feeder v1 — CUIMS adapter (Chandigarh University)
+## Phase C — Card-free deployment fallback: IN PROGRESS (configs ready; live deploy pending accounts/secrets)
 
-Each module ships only when it works on Android + web + share page.
+When you're ready to deploy without Oracle, use this path:
+
+| Component | Choice | Notes |
+|---|---|---|
+| API host | Render free web service | Docker deploy, sleeps after 15 min idle; `render.yaml` Blueprint |
+| Database | Turso free (Mumbai `aws-ap-south-1`) | `libsql` remote feature, no card; API + worker both support `TURSO_AUTH_TOKEN` |
+| Cron/scrapers | GitHub Actions `schedule:` | No card, replaces worker cron; `worker.yml` validates secrets |
+| Storage | Turso for metadata + Supabase Storage 1 GB fallback | R2 card-at-checkout unverified |
+| Site | Cloudflare Pages static export | No card, 500 builds/mo; output `apps/site/out`, `_redirects` rewrites `/s/*` to static `/s/` shell |
+
+**Prepared in code:**
+- `services/api/src/db.rs` — detects remote `libsql://` URLs and connects with `TURSO_AUTH_TOKEN`/`LIBSQL_AUTH_TOKEN`; redacts credentials in logs; unit tests.
+- `services/api/src/ratelimit.rs` — prefers `X-Forwarded-For`/`X-Real-IP` behind Render's proxy; unit tests.
+- `services/api/src/config.rs` — production startup fails fast if `DATABASE_URL` is missing or a remote libSQL URL has no auth token; unit tests.
+- `apps/site/` — true static export (`output: "export"`, `trailingSlash: true`, `images.unoptimized: true`); `app/s/page.tsx` static `/s/` client shell reads the slug from the URL; `public/_redirects` rewrites `/s/*`; `@cloudflare/next-on-pages` removed.
+- `render.yaml` — Render Blueprint (free Docker web service, Singapore, `/health`, production env vars, `sync: false` secrets).
+- `.dockerignore`, `.gitignore` (`out/`, `.vercel/`, `.wrangler/`).
+- `.github/workflows/ci.yml` — triggers on `master`/`main`, correct `@campusgear/*` filters, builds static site.
+- `.github/workflows/worker.yml` — fails fast if `DATABASE_URL`, remote auth token, or `PORTAL_CRED_KEY` is missing; maps `SUPABASE_SERVICE_ROLE_KEY`.
+- `scripts/smoke-deploy.js` (`pnpm smoke:deploy`) — verifies `/health`, auth, Turso share roundtrip, and site `/s/` + `/s/<slug>`.
+- `infra/scripts/DEPLOYMENT.md` / `.env.example` — Phase C runbook.
+
+**Remaining (external):** create Turso DB (Mumbai) + token; generate `JWT_SECRET` + `PORTAL_CRED_KEY`; push repo to GitHub; create Render Blueprint and set secrets; set GitHub Actions secrets; create Cloudflare Pages project with `NEXT_PUBLIC_API_BASE`; set Expo `EXPO_PUBLIC_API_URL`/`EXPO_PUBLIC_SITE_URL`; run smoke test.
+
+**Deliverable:** API reachable at `https://<service>.onrender.com`; Expo app points to it; site deployed on Cloudflare Pages.
+
+---
+
+## Phase D — Worker service (`services/worker`): COMPLETE
+
+**Done:** Rust worker binary with 5 clap subcommands — `portal-sync`, `scrape-opportunities`, `ocr-pipeline`, `send-reminders`, `generate-pdfs` — backed by 31 unit tests and a scheduled GitHub Actions workflow (`.github/workflows/worker.yml`, daily/2x-daily/6-hourly cron + `workflow_dispatch`).
+
+Currently stubs returning "not yet implemented". Implement as Rust cron binaries:
+
+### D1. Portal sync scraper
+- Target: CUIMS (Chandigarh University) — Chandigarh University only
+- Input: user portal credentials (stored encrypted)
+- Output: `portal_snapshots` table rows (internal marks, attendance, results)
+- Constraint: CAPTCHA blocks full automation → manual credential entry + best-effort scrape
+- Schedule: daily via GitHub Actions `schedule:` or worker cron
+
+### D2. Opportunity scrapers
+- Sources: Internshala, LinkedIn (public), college placement cell RSS
+- Output: `opportunities` table (title, company, role, location, stipend, deadline, apply_url)
+- Schedule: 2x daily
+
+### D3. OCR pipeline (`ocrs` crate → Gemini vision)
+- Input: PYQ paper photos / syllabus PDFs uploaded by user
+- Output: structured text → `questions` table, `syllabi` table
+- Cost: local `ocrs` first pass (free), Gemini only for structuring
+
+### D4. Reminder cron
+- Read `streaks` + `cal_events` + upcoming deadlines
+- Send Expo Push notifications
+- Schedule: every 6 hours
+
+### D5. PDF generation (`typst` crate)
+- Mock papers → `resumes` → GapMap reports
+- Output stored as files (R2/Oracle Object Storage/Supabase)
+
+**Deliverable:** Worker binary runs on schedule, populates DB tables, sends push notifications.
+
+---
+
+## Phase E — `crates/core` domain logic: NOT STARTED
+
+Currently only `User`, `ShareLink`, `CoreError`. Add pure, unit-testable functions:
+
+### E1. PYQ clustering (`pyq_clustering.rs`)
+- Input: list of `Question` rows with topic tags + year
+- Output: clusters by topic + year frequency weight
+- Used by PYQ Oracle to predict likely questions
+
+### E2. Weightage math (`weightage.rs`)
+- Input: syllabus topics + PYQ frequency
+- Output: topic weightage score (0–100)
+- Used by GapMap to show what to prioritize
+
+### E3. Attendance/streak scheduling (`streak.rs`)
+- Input: user's class schedule + quest completions
+- Output: streak status, XP, next boss-fight mock
+- Used by Streak module
+
+### E4. Grading (`grading.rs`)
+- Input: viva answers / mock attempt answers + rubric
+- Output: score + feedback
+- Used by VivaBot and mock attempts
+
+### E5. Gap analysis (`gap_analysis.rs`)
+- Input: user's internal marks + syllabus coverage
+- Output: gap report (weak topics + recommended resources)
+- Used by GapMap
+
+**Deliverable:** `cargo test -p idk_core` passes for all domain functions.
+
+---
+
+## Phase F — Next.js share pages (`/s/[slug]`): NOT STARTED
+
+Currently `apps/site/app/page.tsx` is just a landing page. Add dynamic share pages:
+
+### F1. Share page route
+- File: `apps/site/app/s/[slug]/page.tsx`
+- Server component that calls `GET http://localhost:8080/share/{slug}`
+- Renders a public card page based on `share_type`
+
+### F2. Share type renderers
+| Share type | Rendered content |
+|---|---|
+| `mock_paper` | Question list + download PDF link |
+| `gap_report` | Weak topics + recommendations |
+| `streak_card` | XP, streak days, badges |
+| `resume` | Resume preview + download |
+| `portfolio` | Projects + skills |
+| `opp_list` | Opportunity listings |
+| `campus_map` | 3D campus embed |
+| `guessr_challenge` | Photo guessing game |
+
+**Deliverable:** Create a share on the app → open `site/s/<slug>` on browser → see public artifact card.
+
+---
+
+## Phase G — Module implementations (15 modules): NOT STARTED
+
+All 15 modules in `apps/app/app/modules/` are placeholder screens (`EmptyState` + "Go back to Hub"). Each needs full UI + API integration:
+
+### Module list
+| # | Module | File | API endpoints needed |
+|---|---|---|---|
+| 1 | PYQ Oracle | `pyq-oracle.tsx` | `GET /pyq`, `POST /pyq/upload` |
+| 2 | VivaBot | `vivabot.tsx` | `POST /viva/session`, `POST /viva/grade` |
+| 3 | Streak | `streak.tsx` | `GET /streak`, `POST /streak/checkin` |
+| 4 | ToastTech | `toasttech.tsx` | `POST /toast/record`, `GET /toast/metrics` |
+| 5 | GapMap | `gapmap.tsx` | `GET /gap/report`, `POST /gap/marks` |
+| 6 | ShellQuest | `shellquest.tsx` | `GET /quests`, `POST /quest/complete` |
+| 7 | Opportunity Radar | `opportunity-radar.tsx` | `GET /opportunities`, `POST /opportunities/apply` |
+| 8 | StudentPass | `studentpass.tsx` | `GET /pass`, `POST /pass/generate` |
+| 9 | FirstResume | `first-resume.tsx` | `POST /resume/generate`, `GET /resume/:id` |
+| 10 | GigStart | `gigstart.tsx` | `GET /gigs`, `POST /gig/profile` |
+| 11 | BuildSprint | `buildsprint.tsx` | `GET /sprints`, `POST /sprint/join` |
+| 12 | CampusMap (3D) | `campusmap.tsx` | `GET /campus/buildings` |
+| 13 | Campus Guessr | `campus-guessr.tsx` | `POST /guessr/round`, `GET /guessr/leaderboard` |
+| 14 | CampusCal | `campuscal.tsx` | `GET /cal/events`, `POST /cal/events` |
+| 15 | Portal feeder | `portal-feeder.tsx` | `POST /portal/sync`, `GET /portal/snapshot` |
+
+### Per-module work items
+1. **UI**: Replace `EmptyState` with real form/lists using `CampusGearCard`, `CampusGearText`, `CampusGearButton`
+2. **API client**: Add typed fetch calls in `apps/app/lib/api.ts` pointing to `http://localhost:8080`
+3. **Auth**: Attach Bearer token from `AsyncStorage` on every request
+4. **Share**: Add "Share" button → `POST /share` → show slug URL
+5. **Parity**: Same screen must also render on Next.js site (or have a web equivalent)
+
+**Deliverable:** All 15 modules functional on Android via Expo Go + web via `expo start --web`.
+
+---
+
+## Phase H — Portal feeder v1: BLOCKED (CAPTCHA)
+
+### Current blocker
+CUIMS portal uses CAPTCHA that prevents full automation of login + data extraction.
+
+### Partial approach (MVP)
+1. User manually logs into CUIMS in browser
+2. User copies/pastes internal marks/attendance into Campus Gear form
+3. Campus Gear stores in `portal_snapshots` + `gap_reports`
+4. Later: attempt Puppeteer/Playwright scrape if CAPTCHA bypass becomes viable
+
+### Future (post-MVP)
+- Explore CUIMS API endpoints (if any are public)
+- Consider OCR of screenshot uploads as alternative
+
+**Deliverable:** Manual marks entry works; automated sync marked as "coming soon".
+
+---
+
+## Phase I — Production hardening: COMPLETE
+
+**Done:** env-based secrets with production fail-fast, CORS, 1 MiB body limit, JSON errors/404, fixed-window rate limiting, `validator` adoption across all API request modules, structured JSON logging by default (`LOG_FORMAT=pretty` for dev), 71 Rust tests, `VACUUM INTO` backup/restore script with offsite upload (Supabase Storage / presigned URL), env docs + deployment notes + backup cron wrapper, and a scheduled worker workflow using GitHub Secrets.
+
+| Item | Description |
+|---|---|
+| JWT secret | Replace `dev-secret-change-in-production` with env var `JWT_SECRET` |
+| HTTPS | Render provides TLS automatically; Oracle VM needs Let's Encrypt via Caddy/nginx |
+| Rate limiting | Add `tower-governor` or axum middleware on `/auth/*` |
+| Input validation | Add `validator` crate for all request bodies |
+| Error handling | Structured error responses (not just status codes) |
+| Logging | Structured JSON logging via `tracing` + `tracing-subscriber` |
+| Tests | `cargo test --workspace` coverage for auth, share, core domain |
+| DB backups | Daily `data/app.db` copy to R2/Oracle Object Storage |
+| Secrets | Never commit `.env`; use GitHub Secrets for CI |
+
+---
+
+## Recommended execution order (excluding Oracle)
+
+```
+Phase C (deploy fallback) → Phase E (core domain) → Phase F (share pages)
+    ↓
+Phase D (worker) → Phase G (modules, start with PYQ Oracle + GapMap + Streak)
+    ↓
+Phase H (portal feeder manual MVP) → Phase I (production hardening)
+```
+
+**Current state:** Phases A–I are complete. Phase C (card-free fallback) is prepared locally — Render Blueprint, Turso remote libSQL support, Cloudflare Pages static export, worker/CI fixes, smoke test, and deployment runbook are in the repo. Oracle Cloud remains paused on card verification/Mumbai capacity; the live Phase C deploy still requires the external accounts/secrets listed in `infra/scripts/DEPLOYMENT.md`.
 
 ---
 
@@ -182,16 +381,9 @@ Each module ships only when it works on Android + web + share page.
 | 4 | Gemini primary, Groq dropped | 28 Dec 2026 | Done |
 | 5 | OSM + MapLibre | 28 Dec 2026 | Done |
 | 6 | Oracle card verification blocker noted | 28 Dec 2026 | Done |
-| 7 | Hosting: Oracle VM (primary) | 28 Dec 2026 | Pending your confirmation |
-| 8 | Storage: Oracle Object Storage 20 GB | 28 Dec 2026 | Pending your confirmation |
-| 9 | Site: Cloudflare Pages static export | 28 Dec 2026 | Done |
-| 10 | iOS deferred | 28 Dec 2026 | Done |
-
----
-
-## What I need from you
-
-1. **Confirm:** go ahead with Phase A scaffolding (git, Cargo workspace, pnpm workspaces, schema, JWT, share engine, module grid, CI)?
-2. **Report back** after you try Oracle signup (success/failure, region, VM details) so I know which deployment path to configure in Phase C.
-
-Reply "yes" to start Phase A, or ask me to adjust anything first.
+| 7 | Hosting: Oracle VM (primary) | 28 Dec 2026 | Paused — card/capacity blocked |
+| 8 | Hosting fallback: Render + Turso + GitHub Actions | 28 Dec 2026 | In progress — configs ready; live deploy pending external accounts/secrets |
+| 9 | Storage: Oracle Object Storage 20 GB | 28 Dec 2026 | Pending Oracle confirmation |
+| 10 | Storage fallback: Supabase Storage 1 GB | 28 Dec 2026 | Ready when needed |
+| 11 | Site: Cloudflare Pages static export | 28 Dec 2026 | Done — static export + `/s/` shell + `_redirects` `/s/*` rewrite |
+| 12 | iOS deferred | 28 Dec 2026 | Done |

@@ -1,0 +1,327 @@
+"use client";
+
+// Campus Guessr — see a campus spot, guess the building, score up to 1000 points.
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  getCampusBuildings,
+  getGuessrLeaderboard,
+  playGuessrRound,
+  type CampusBuilding,
+  type GuessrLeaderboardEntry,
+  type GuessrMeStats,
+  type GuessrPhoto,
+  type GuessrResult,
+} from "@/lib/api";
+import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, messageFrom, type ModuleViewProps } from "./_ui";
+import CampusOsmMap, { type MapPin } from "./CampusOsmMap";
+
+export default function CampusGuessr({ token, user }: ModuleViewProps) {
+  const [buildings, setBuildings] = useState<CampusBuilding[]>([]);
+  const [leaderboard, setLeaderboard] = useState<GuessrLeaderboardEntry[]>([]);
+  const [me, setMe] = useState<GuessrMeStats | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [photo, setPhoto] = useState<GuessrPhoto | null>(null);
+  const [droppedPin, setDroppedPin] = useState<MapPin | null>(null);
+  const [result, setResult] = useState<GuessrResult | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [guessing, setGuessing] = useState(false);
+  const [roundError, setRoundError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [started, setStarted] = useState(false);
+
+  const loadLeaderboard = useCallback(async () => {
+    try {
+      const res = await getGuessrLeaderboard(token);
+      setLeaderboard(res.leaderboard);
+      setMe(res.me);
+    } catch {
+      // Leaderboard refresh is best-effort; the round flow still works.
+    }
+  }, [token]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [buildingRes] = await Promise.all([getCampusBuildings(), loadLeaderboard()]);
+      setBuildings(buildingRes.buildings);
+    } catch (err) {
+      setError(messageFrom(err, "Couldn't load Campus Guessr."));
+    } finally {
+      setLoading(false);
+    }
+  }, [loadLeaderboard]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const startRound = useCallback(async () => {
+    if (starting) return;
+    setStarting(true);
+    setRoundError(null);
+    setNotice(null);
+    setResult(null);
+    setPhoto(null);
+    setDroppedPin(null);
+    try {
+      const res = await playGuessrRound(token, {});
+      setStarted(true);
+      if (res.result) {
+        setResult(res.result);
+      } else if (res.photo) {
+        setPhoto(res.photo);
+      } else {
+        setRoundError("No campus photos available to guess right now.");
+      }
+    } catch (err) {
+      setRoundError(messageFrom(err, "Couldn't start a round. Try again."));
+    } finally {
+      setStarting(false);
+    }
+  }, [starting, token]);
+
+  const submitCoords = useCallback(
+    async (lat: number, lng: number, label: string) => {
+      if (!photo || guessing) return;
+      setGuessing(true);
+      setRoundError(null);
+      try {
+        const res = await playGuessrRound(token, {
+          photo_id: photo.id,
+          guess_lat: lat,
+          guess_lng: lng,
+        });
+        setPhoto(null);
+        setDroppedPin(null);
+        if (res.result) {
+          setResult(res.result);
+          setNotice(`Guessed ${label} — ${res.result.score} / 1000.`);
+          void loadLeaderboard();
+        } else {
+          setRoundError("That round came back empty — try again.");
+        }
+      } catch (err) {
+        setRoundError(messageFrom(err, "Couldn't submit that guess. Try again."));
+      } finally {
+        setGuessing(false);
+      }
+    },
+    [guessing, loadLeaderboard, photo, token],
+  );
+
+  const submitGuess = useCallback(
+    async (building: CampusBuilding) => submitCoords(building.lat, building.lng, building.name),
+    [submitCoords],
+  );
+
+  if (loading) return <Loading label="Loading Campus Guessr…" />;
+
+  if (error) {
+    return (
+      <Panel title="Campus Guessr">
+        <ErrorNote message={error} />
+        <div className="mod-actions">
+          <button type="button" className="btn-outline" onClick={() => void load()}>
+            Try again
+          </button>
+        </div>
+      </Panel>
+    );
+  }
+
+  return (
+    <div className="mod-stack">
+      <Panel title="Play" subtitle="See a campus spot — guess the building. Closer guesses score more, up to 1000 points per round.">
+        <ErrorNote message={roundError} />
+        <SuccessNote message={notice} />
+
+        {!photo && !result && started ? (
+          <EmptyBlock icon="🎯" title="Ready for another round?">
+            <p>We show you a campus spot — guess which building it is and score up to 1000 points.</p>
+          </EmptyBlock>
+        ) : null}
+
+        {!photo && !result ? (
+          <div className="mod-actions">
+            <button type="button" className="btn-primary" onClick={() => void startRound()} disabled={starting}>
+              {starting ? (
+                <>
+                  <span className="spinner" aria-hidden="true" /> Loading a spot…
+                </>
+              ) : started ? (
+                "Start a round"
+              ) : (
+                "Start a round"
+              )}
+            </button>
+          </div>
+        ) : null}
+
+        {photo ? (
+          <>
+            <div className="mod-guessr-card">
+              <div className="mod-guessr-emoji" aria-hidden="true">
+                {photo.emoji}
+              </div>
+              <p className="mod-item-title">Hint: {photo.hint}</p>
+              <p className="mod-panel-sub">Drop a pin on the map or pick a building below.</p>
+            </div>
+            <div style={{ margin: "0.75rem 0" }}>
+              <CampusOsmMap
+                buildings={buildings}
+                guessPin={droppedPin}
+                onDropPin={setDroppedPin}
+                onSelectBuilding={(b) => setDroppedPin({ lat: b.lat, lng: b.lng })}
+                height={300}
+                label="Drop a pin to guess this campus spot"
+              />
+              {droppedPin ? (
+                <div className="mod-actions" style={{ marginTop: "0.6rem" }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={guessing}
+                    onClick={() => void submitCoords(droppedPin.lat, droppedPin.lng, "dropped pin")}
+                  >
+                    Lock in pin guess
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={guessing}
+                    onClick={() => setDroppedPin(null)}
+                  >
+                    Clear pin
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <ul className="mod-list mod-grid">
+              {buildings.map((building) => (
+                <li key={building.id}>
+                  <button
+                    type="button"
+                    className="mod-pick"
+                    onClick={() => void submitGuess(building)}
+                    disabled={guessing}
+                  >
+                    <span className="mod-pick-title">{building.name}</span>
+                    <span className="mod-pick-sub">{building.category}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {guessing ? <Loading label="Scoring your guess…" /> : null}
+          </>
+        ) : null}
+
+        {result ? (
+          <>
+            <p className="mod-score-line">{result.score} / 1000</p>
+            <p className="mod-panel-sub">{result.message}</p>
+            <div style={{ margin: "0.75rem 0" }}>
+              <CampusOsmMap
+                buildings={buildings}
+                guessPin={result.guess}
+                actualPin={result.correct}
+                height={260}
+                label="Round result showing your guess and the actual spot"
+              />
+            </div>
+            <dl className="account-grid">
+              <div className="account-row">
+                <dt>Distance off</dt>
+                <dd>{Math.round(result.distance_meters)} m</dd>
+              </div>
+              <div className="account-row">
+                <dt>Actual spot</dt>
+                <dd>
+                  {result.correct.lat.toFixed(4)}, {result.correct.lng.toFixed(4)}{" "}
+                  <a
+                    className="artifact-link"
+                    href={`https://www.openstreetmap.org/?mlat=${result.correct.lat}&mlon=${result.correct.lng}#map=18/${result.correct.lat}/${result.correct.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    View on map ↗
+                  </a>
+                </dd>
+              </div>
+              <div className="account-row">
+                <dt>Your guess</dt>
+                <dd>
+                  {result.guess.lat.toFixed(4)}, {result.guess.lng.toFixed(4)}
+                </dd>
+              </div>
+            </dl>
+            <div className="mod-actions">
+              <button type="button" className="btn-primary" onClick={() => void startRound()} disabled={starting}>
+                {starting ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" /> Loading a spot…
+                  </>
+                ) : (
+                  "Play again"
+                )}
+              </button>
+            </div>
+          </>
+        ) : null}
+      </Panel>
+
+      {me ? (
+        <Panel title="Your stats">
+          <div className="mod-stat-grid">
+            <div className="mod-stat">
+              <span className="mod-stat-value">{me.total_score}</span>
+              <span className="mod-stat-label">Total score</span>
+            </div>
+            <div className="mod-stat">
+              <span className="mod-stat-value">{me.rounds}</span>
+              <span className="mod-stat-label">Rounds</span>
+            </div>
+            <div className="mod-stat">
+              <span className="mod-stat-value">{me.best_score}</span>
+              <span className="mod-stat-label">Best round</span>
+            </div>
+            <div className="mod-stat">
+              <span className="mod-stat-value">{me.rank ? `#${me.rank}` : "—"}</span>
+              <span className="mod-stat-label">Rank</span>
+            </div>
+          </div>
+        </Panel>
+      ) : null}
+
+      <Panel title="Leaderboard">
+        {leaderboard.length === 0 ? (
+          <p className="muted">No rounds played yet — be the first to score!</p>
+        ) : (
+          <ol className="mod-list mod-numbered">
+            {leaderboard.map((entry, index) => (
+              <li key={entry.user_id} className="card panel-print mod-item">
+                <div className="mod-item-head">
+                  <div>
+                    <h3 className="mod-item-title">
+                      #{index + 1} {entry.name || "Student"}
+                      {entry.user_id === user.id ? " (you)" : ""}
+                    </h3>
+                    <p className="mod-panel-sub">
+                      {entry.total_score} pts · {entry.rounds} round{entry.rounds === 1 ? "" : "s"}
+                    </p>
+                  </div>
+                  <span className="badge">Best {entry.best_score}</span>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </Panel>
+
+      <ShareBlock shareType="guessr_challenge" refId={user.id} ownerId={user.id} label="Share challenge" />
+    </div>
+  );
+}

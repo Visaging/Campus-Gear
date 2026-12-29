@@ -1,0 +1,10 @@
+[package]
+name = "idk_core"
+description = "Shared domain logic and models for Project Idk"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "1"

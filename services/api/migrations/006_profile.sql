@@ -1,0 +1,10 @@
+-- Phase P — profile + header identity columns.
+--
+-- SQLite's ALTER TABLE ADD COLUMN is NOT idempotent, and db.rs applies every
+-- migration on each startup. So the columns below are added by the
+-- PRAGMA-guarded `ensure_column` helper in db.rs instead of being executed
+-- from this file (this file stays as the schema record).
+--
+--   users.semester              INTEGER NOT NULL DEFAULT 0
+--   portal_accounts.full_name   TEXT NOT NULL DEFAULT ''
+--   portal_accounts.avatar_url  TEXT NOT NULL DEFAULT ''

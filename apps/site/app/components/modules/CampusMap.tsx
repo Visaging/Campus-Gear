@@ -1,0 +1,150 @@
+"use client";
+
+// CampusMap — every building on campus with tips and coordinates.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { getCampusBuildings, type CampusBuildingsResponse } from "@/lib/api";
+import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, messageFrom, type ModuleViewProps } from "./_ui";
+import CampusOsmMap from "./CampusOsmMap";
+
+export default function CampusMap({ user }: ModuleViewProps) {
+  const [data, setData] = useState<CampusBuildingsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [category, setCategory] = useState<string>("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await getCampusBuildings());
+    } catch (err) {
+      setError(messageFrom(err, "Couldn't load the campus map."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const categories = useMemo(() => {
+    if (!data) return [] as string[];
+    const seen: string[] = [];
+    for (const building of data.buildings) {
+      if (building.category && !seen.includes(building.category)) seen.push(building.category);
+    }
+    return seen;
+  }, [data]);
+
+  const visible = useMemo(() => {
+    if (!data) return [];
+    if (category === "all") return data.buildings;
+    return data.buildings.filter((b) => b.category === category);
+  }, [category, data]);
+
+  if (loading) return <Loading label="Loading the campus map…" />;
+
+  if (error || !data) {
+    return (
+      <Panel title="CampusMap">
+        <ErrorNote message={error ?? "Couldn't load the campus map."} />
+        <div className="mod-actions">
+          <button type="button" className="btn-outline" onClick={() => void load()}>
+            Try again
+          </button>
+        </div>
+      </Panel>
+    );
+  }
+
+  return (
+    <div className="mod-stack">
+      <Panel
+        title={data.campus}
+        subtitle={`${data.buildings.length} building${data.buildings.length === 1 ? "" : "s"} mapped`}
+      >
+        <div style={{ marginBottom: "0.9rem" }}>
+          <CampusOsmMap
+            buildings={visible}
+            selectedBuildingId={selectedId}
+            onSelectBuilding={(b) => setSelectedId(b.id)}
+            height={320}
+            label={`${data.campus} interactive map`}
+          />
+        </div>
+        {categories.length > 0 ? (
+          <div className="chip-row" role="group" aria-label="Filter buildings by category">
+            <button type="button" className="chip" aria-pressed={category === "all"} onClick={() => setCategory("all")}>
+              All
+            </button>
+            {categories.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className="chip"
+                aria-pressed={category === item}
+                onClick={() => setCategory(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </Panel>
+
+      {visible.length === 0 ? (
+        <Panel>
+          <EmptyBlock icon="🗺️" title="No buildings here yet">
+            <p>Campus buildings will show up here once they are seeded.</p>
+          </EmptyBlock>
+        </Panel>
+      ) : (
+        <ul className="mod-list mod-grid">
+          {visible.map((building) => (
+            <li
+              key={building.id}
+              className="card panel-print mod-item"
+              style={selectedId === building.id ? { borderColor: "var(--accent)" } : undefined}
+            >
+              <div className="mod-item-head">
+                <h3 className="mod-item-title">{building.name}</h3>
+                <span className="badge">{building.category}</span>
+              </div>
+              {building.description ? <p className="mod-item-desc">{building.description}</p> : null}
+              {building.tips.length > 0 ? (
+                <ul className="artifact-bullets">
+                  {building.tips.map((tip, index) => (
+                    <li key={index}>{tip}</li>
+                  ))}
+                </ul>
+              ) : null}
+              <p className="mod-panel-sub">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ padding: "0.15rem 0.45rem", marginRight: "0.5rem" }}
+                  onClick={() => setSelectedId(building.id)}
+                >
+                  Highlight on map
+                </button>
+                <a
+                  className="artifact-link"
+                  href={`https://www.openstreetmap.org/?mlat=${building.lat}&mlon=${building.lng}#map=18/${building.lat}/${building.lng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open in OSM ↗
+                </a>
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <ShareBlock shareType="campus_map" refId={user.id} ownerId={user.id} label="Share campus map" />
+    </div>
+  );
+}

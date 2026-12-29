@@ -1,0 +1,31 @@
+[package]
+name = "worker"
+description = "Rust cron binaries for Project Idk (portal sync, scrapers, OCR, reminders)"
+edition = "2021"
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { version = "0.12", features = ["json", "cookies"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+libsql = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+chacha20poly1305 = { workspace = true }
+hex = { workspace = true }
+scraper = { workspace = true }
+quick-xml = { workspace = true }
+ocrs = { workspace = true }
+rten = { workspace = true }
+image = { workspace = true }
+typst = { workspace = true }
+typst-layout = "0.15"
+typst-pdf = { workspace = true }
+typst-assets = { workspace = true }
+pdf-extract = { workspace = true }
+regex-lite = { workspace = true }
+once_cell = { workspace = true }
