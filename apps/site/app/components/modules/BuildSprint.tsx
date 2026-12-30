@@ -409,7 +409,7 @@ export default function BuildSprint({ token, user }: ModuleViewProps) {
       {sprints.length > 0 ? (
         <>
           {sprints.some((s) => s.is_completed) ? (
-            <Panel title="Completed projects" subtitle="Finished sprints — share your proof card.">)
+            <Panel title="Completed projects" subtitle="Finished sprints — share your proof card.">
             <ul className="mod-list">
               {sprints.filter((s) => s.is_completed).map((sprint) => (
                 <li key={sprint.id} className="card panel-print mod-item">
@@ -449,21 +449,19 @@ export default function BuildSprint({ token, user }: ModuleViewProps) {
                     </ul>
                   ) : null}
                   <div className="mod-actions">
-                    <a
-                      className="btn-primary"
-                      href={window.location.origin + `/sprint/${sprint.id}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Share project card ↗
-                    </a>
+                    <ShareBlock shareType="sprint_card" refId={sprint.id} ownerId={user.id} label="Share project card" />
                   </div>
                 </li>
               ))}
             </ul>
           </Panel>
         ) : null}
-        <ShareBlock shareType="sprint_card" refId={sprints[0].id} ownerId={user.id} label="Share sprint card" />
+        <ShareBlock
+          shareType="sprint_card"
+          refId={(sprints.find((s) => s.is_completed) ?? sprints[0]).id}
+          ownerId={user.id}
+          label="Share sprint card"
+        />
       </>
       ) : null}
     </div>

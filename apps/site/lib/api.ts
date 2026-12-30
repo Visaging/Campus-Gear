@@ -448,6 +448,7 @@ export function portalAttemptSync(token: string) {
   return apiRequest<PortalStatus>("/portal/attempt-sync", {
     method: "POST",
     token,
+    body: {},
   });
 }
 
@@ -632,6 +633,8 @@ export type StreakStatus = {
   freeze_tokens?: number;
   xp_multiplier?: number;
   perks?: StreakPerk[];
+  /** "YYYY-MM-DD" check-in days recorded for the activity calendar. */
+  checkin_dates?: string[];
 };
 export type StreakCheckinResult = {
   already_checked_in: boolean;
@@ -831,7 +834,8 @@ export type OpportunityDto = {
   match_score: number;
   eligible: boolean;
   saved: boolean;
-  days_left: number;
+  /** Days until the deadline; null when the deadline is unknown/unparsable. */
+  days_left: number | null;
 };
 export type OpportunitiesResponse = {
   profile: OppProfile;
@@ -843,15 +847,15 @@ export type OpportunitiesResponse = {
 export function getOpportunities(token: string, opts?: { type?: string; refresh?: boolean }) {
   const params = new URLSearchParams();
   if (opts?.type && opts.type !== "all") params.set("type", opts.type);
-  if (opts?.refresh) params.set("refresh", "1");
+  if (opts?.refresh) params.set("refresh", "true");
   const qs = params.toString();
   return apiRequest<OpportunitiesResponse>(`/opportunities${qs ? `?${qs}` : ""}`, { token });
 }
-export function applyOpportunity(token: string, opportunityId: string) {
+export function applyOpportunity(token: string, opportunityId: string, saved?: boolean) {
   return apiRequest<{ saved: boolean; opportunity_id: string; title: string }>("/opportunities/apply", {
     method: "POST",
     token,
-    body: { opportunity_id: opportunityId },
+    body: saved === undefined ? { opportunity_id: opportunityId } : { opportunity_id: opportunityId, saved },
   });
 }
 
@@ -967,14 +971,14 @@ export type GigProfile = {
 };
 export type GigIdea = { title: string; category: string; price_range: string; first_steps: string[]; platforms: string[] };
 export type GigProfileInput = { skill: string; packages?: string[]; pricing?: string };
-export type GigEstimateInput = { category: string; hours: number; experience?: string };
-export type GigEstimateResult = { suggested_low: number; suggested_high: number; hourly_rate: number; note: string };
+export type GigEstimateInput = { hours: number; level?: string; rush?: boolean };
+export type GigEstimateResult = { low_inr: number; mid_inr: number; high_inr: number; note: string };
 
 export function getGigs(token: string, opts?: { category?: string; q?: string; shuffle?: boolean }) {
   const params = new URLSearchParams();
   if (opts?.category && opts.category !== "all") params.set("category", opts.category);
   if (opts?.q?.trim()) params.set("q", opts.q.trim());
-  if (opts?.shuffle) params.set("shuffle", "1");
+  if (opts?.shuffle) params.set("shuffle", "true");
   const qs = params.toString();
   return apiRequest<{ profiles: GigProfile[]; ideas: GigIdea[] }>(`/gigs${qs ? `?${qs}` : ""}`, { token });
 }

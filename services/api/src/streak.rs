@@ -27,6 +27,7 @@ pub struct StreakResponse {
     pub freeze_tokens: i32,
     pub xp_multiplier: f32,
     pub perks: Vec<Perk>,
+    pub checkin_dates: Vec<String>,
 }
 
 /// Response for purchasing a streak freeze token.
@@ -127,7 +128,12 @@ fn xp_multiplier_for(claimed: &[String]) -> f32 {
     }
 }
 
-fn to_response(state: &StreakState, claimed: &[String], freeze_tokens: i32) -> StreakResponse {
+fn to_response(
+    state: &StreakState,
+    claimed: &[String],
+    freeze_tokens: i32,
+    checkin_dates: Vec<String>,
+) -> StreakResponse {
     let status = streak_status(state, today());
     StreakResponse {
         current_streak: status.current_streak,
@@ -140,7 +146,73 @@ fn to_response(state: &StreakState, claimed: &[String], freeze_tokens: i32) -> S
         freeze_tokens,
         xp_multiplier: xp_multiplier_for(claimed),
         perks: perks_for_level(claimed),
+        checkin_dates,
     }
+}
+
+/// Load the user's check-in dates ("YYYY-MM-DD", ascending).
+async fn load_checkin_dates(db: &DbPool, user_id: &str) -> Result<Vec<String>, ApiError> {
+    let mut rows = db
+        .query(
+            "SELECT checkin_date FROM streak_checkins WHERE user_id = ?1 ORDER BY checkin_date ASC",
+            libsql::params![user_id.to_string()],
+        )
+        .await
+        .map_err(|e| ApiError::internal("failed to load check-in history", e))?;
+
+    let mut dates = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .await
+        .map_err(|e| ApiError::internal("failed to read check-in history", e))?
+    {
+        let value: String = row.get::<String>(0).unwrap_or_default();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            dates.push(trimmed.to_string());
+        }
+    }
+    Ok(dates)
+}
+
+/// Record one check-in day for the user (idempotent per date).
+async fn record_checkin(db: &DbPool, user_id: &str, date: NaiveDate) -> Result<(), ApiError> {
+    db.execute(
+        "INSERT OR IGNORE INTO streak_checkins (id, user_id, checkin_date) VALUES (?1, ?2, ?3)",
+        libsql::params![
+            Uuid::new_v4().to_string(),
+            user_id.to_string(),
+            date.format("%Y-%m-%d").to_string(),
+        ],
+    )
+    .await
+    .map_err(|e| ApiError::internal("failed to record check-in", e))?;
+    Ok(())
+}
+
+/// Seed check-in history for streaks that started before check-in tracking
+/// existed (only when the user has no recorded check-ins yet).
+async fn backfill_checkin_history(
+    db: &DbPool,
+    user_id: &str,
+    state: &StreakState,
+) -> Result<(), ApiError> {
+    let Some(last_date) = state.last_activity_date else {
+        return Ok(());
+    };
+    if state.current_streak <= 0 {
+        return Ok(());
+    }
+    let existing = load_checkin_dates(db, user_id).await?;
+    if !existing.is_empty() {
+        return Ok(());
+    }
+    let days = state.current_streak.min(90);
+    for offset in 0..days {
+        let date = last_date - chrono::Duration::days(offset as i64);
+        record_checkin(db, user_id, date).await?;
+    }
+    Ok(())
 }
 
 /// Compute perks with their real claimed state from the database.
@@ -252,7 +324,11 @@ pub async fn get_streak(
     let state = load_state(&db, &user_id).await?;
     let claimed = load_claimed_perks(&db, &user_id).await?;
     let freeze_tokens = load_freeze_tokens(&db, &user_id).await?;
-    Ok(Json(to_response(&state, &claimed, freeze_tokens)))
+    if backfill_checkin_history(&db, &user_id, &state).await.is_err() {
+        tracing::warn!("failed to backfill check-in history");
+    }
+    let checkin_dates = load_checkin_dates(&db, &user_id).await?;
+    Ok(Json(to_response(&state, &claimed, freeze_tokens, checkin_dates)))
 }
 
 /// POST /streak/checkin — daily check-in (auto-consumes a freeze token if missed a day).
@@ -282,6 +358,13 @@ pub async fn checkin_handler(
         save_state(&db, &user_id, &result.streak_state).await?;
     }
     let claimed = load_claimed_perks(&db, &user_id).await?;
+    if backfill_checkin_history(&db, &user_id, &result.streak_state).await.is_err() {
+        tracing::warn!("failed to backfill check-in history");
+    }
+    if record_checkin(&db, &user_id, today_date).await.is_err() {
+        tracing::warn!("failed to record check-in date");
+    }
+    let checkin_dates = load_checkin_dates(&db, &user_id).await?;
 
     Ok(Json(CheckinResponse {
         already_checked_in,
@@ -289,7 +372,7 @@ pub async fn checkin_handler(
         xp_gained: result.xp_gained,
         level_up: result.level_up,
         boss_fight_due: result.boss_fight_due,
-        status: to_response(&result.streak_state, &claimed, freeze_tokens),
+        status: to_response(&result.streak_state, &claimed, freeze_tokens, checkin_dates),
     }))
 }
 
@@ -305,6 +388,7 @@ pub async fn buy_freeze(
     let mut state = load_state(&db, &user_id).await?;
     let claimed = load_claimed_perks(&db, &user_id).await?;
     let mut tokens = load_freeze_tokens(&db, &user_id).await?;
+    let checkin_dates = load_checkin_dates(&db, &user_id).await?;
 
     if state.xp < COST_XP {
         return Ok(Json(BuyFreezeResponse {
@@ -312,7 +396,7 @@ pub async fn buy_freeze(
             cost_xp: COST_XP,
             freeze_tokens: tokens,
             message: format!("Need {} XP to buy a Streak Freeze.", COST_XP),
-            status: to_response(&state, &claimed, tokens),
+            status: to_response(&state, &claimed, tokens, checkin_dates),
         }));
     }
 
@@ -326,7 +410,7 @@ pub async fn buy_freeze(
         cost_xp: COST_XP,
         freeze_tokens: tokens,
         message: "Streak Freeze purchased! It will automatically protect your streak if you miss a day.".to_string(),
-        status: to_response(&state, &claimed, tokens),
+        status: to_response(&state, &claimed, tokens, checkin_dates),
     }))
 }
 
@@ -341,6 +425,7 @@ pub async fn claim_perk(
 
     let state = load_state(&db, &user_id).await?;
     let mut claimed_perks: Vec<String> = load_claimed_perks(&db, &user_id).await?;
+    let checkin_dates = load_checkin_dates(&db, &user_id).await?;
 
     // Find the perk definition.
     let perk_def = PERKS
@@ -357,7 +442,7 @@ pub async fn claim_perk(
             claimed: false,
             perk: None,
             xp_gained: 0,
-            status: to_response(&state, &claimed_perks, freeze_tokens),
+            status: to_response(&state, &claimed_perks, freeze_tokens, checkin_dates),
         }));
     }
 
@@ -367,7 +452,7 @@ pub async fn claim_perk(
             claimed: false,
             perk: None,
             xp_gained: 0,
-            status: to_response(&state, &claimed_perks, freeze_tokens),
+            status: to_response(&state, &claimed_perks, freeze_tokens, checkin_dates),
         }));
     }
 
@@ -395,7 +480,7 @@ pub async fn claim_perk(
         claimed: true,
         perk: Some(perk),
         xp_gained: xp_reward,
-        status: to_response(&new_state, &claimed_perks, freeze_tokens),
+        status: to_response(&new_state, &claimed_perks, freeze_tokens, checkin_dates),
     }))
 }
 

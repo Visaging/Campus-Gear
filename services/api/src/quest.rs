@@ -1321,7 +1321,7 @@ async fn load_generated_quests_for_track(
 ) -> Result<Vec<GeneratedQuest>, ApiError> {
     let mut rows = db
         .query(
-            "SELECT id, title, description, prompt, hint, level, xp_reward FROM quests WHERE user_id = ?1 AND track = ?2 AND source = 'generated'",
+            "SELECT id, title, description, prompt, hint, level, xp_reward FROM quests WHERE user_id = ?1 AND track = ?2 AND source = 'generated' AND TRIM(prompt) <> ''",
             libsql::params![user_id.to_string(), track.to_string()],
         )
         .await
@@ -1393,9 +1393,16 @@ pub async fn list_quests(
     }
 
     // Append user-generated quests that have no completions yet as extra quests
-    // in their respective tracks.
+    // in their respective tracks. Loading generated quests is best-effort — a
+    // problem with the generated-quest tables must never break the catalog.
     for track in TRACKS.iter() {
-        let generated = load_generated_quests_for_track(&db, &user_id, track.name).await?;
+        let generated = match load_generated_quests_for_track(&db, &user_id, track.name).await {
+            Ok(quests) => quests,
+            Err(_) => {
+                tracing::warn!("failed to load generated quests for track {}", track.name);
+                continue;
+            }
+        };
         if let Some(track_dto) = tracks.iter_mut().find(|t| t.track_name == track.name) {
             let mut completed_ids: Vec<String> = Vec::new();
             let mut rows = db

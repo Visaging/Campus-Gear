@@ -28,14 +28,14 @@ const PHOTOS: [PhotoDef; 8] = [
     PhotoDef {
         id: "gp-library",
         emoji: "📚",
-        hint: "Silence, tall shelves and exam-week queues in Block D6 — Star Library.",
+        hint: "Silence, tall shelves and exam-week queues in a quiet corner of campus.",
         lat: 30.7715193,
         lng: 76.5694573,
     },
     PhotoDef {
         id: "gp-cafeteria",
         emoji: "☕",
-        hint: "Snacks, coffee and quick bites between D-block lectures — HR Cafe.",
+        hint: "Snacks, coffee and quick bites between lectures — a busy hangout spot.",
         lat: 30.7712358,
         lng: 76.5702397,
     },
@@ -63,7 +63,7 @@ const PHOTOS: [PhotoDef; 8] = [
     PhotoDef {
         id: "gp-hostel",
         emoji: "🛏️",
-        hint: "NC hostel blocks on the south campus, right beside Zakir.",
+        hint: "Residence blocks on the south side of campus, beside another hostel.",
         lat: 30.76429,
         lng: 76.57445,
     },
@@ -77,7 +77,7 @@ const PHOTOS: [PhotoDef; 8] = [
     PhotoDef {
         id: "gp-academic",
         emoji: "🧪",
-        hint: "Central B-series lecture halls and labs — Block B1.",
+        hint: "Science labs and lecture halls in the heart of campus.",
         lat: 30.7697852,
         lng: 76.5758372,
     },
@@ -150,7 +150,8 @@ pub struct LeaderboardResponse {
 async fn ensure_seeded(db: &DbPool) -> Result<(), ApiError> {
     for p in PHOTOS.iter() {
         db.execute(
-            "INSERT OR IGNORE INTO guessr_photos (id, uploader_id, photo_path, latitude, longitude, hint) VALUES (?1, NULL, ?2, ?3, ?4, ?5)",
+            "INSERT INTO guessr_photos (id, uploader_id, photo_path, latitude, longitude, hint) VALUES (?1, NULL, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(id) DO UPDATE SET photo_path = excluded.photo_path, latitude = excluded.latitude, longitude = excluded.longitude, hint = excluded.hint",
             libsql::params![
                 p.id.to_string(),
                 p.emoji.to_string(),
@@ -333,7 +334,7 @@ pub async fn leaderboard(
             "SELECT r.user_id, COALESCE(NULLIF(u.name, ''), 'Student'), SUM(r.score), COUNT(*), MAX(r.score) \
              FROM guessr_rounds r LEFT JOIN users u ON u.id = r.user_id \
              GROUP BY r.user_id ORDER BY SUM(r.score) DESC, COUNT(*) ASC LIMIT 10",
-            libsql::params![1i64],
+            libsql::params![],
         )
         .await
         .map_err(|e| ApiError::internal("failed to load leaderboard", e))?;

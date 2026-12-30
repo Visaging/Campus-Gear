@@ -66,6 +66,7 @@ export default function CampusMap({ user }: ModuleViewProps) {
   }, []);
 
   const bookmarkedCount = bookmarked.size;
+  const selectedBuilding = data?.buildings.find((b) => b.id === selectedId) ?? null;
 
   if (loading) return <Loading label="Loading the campus map…" />;
 
@@ -179,29 +180,28 @@ export default function CampusMap({ user }: ModuleViewProps) {
         </ul>
       )}
 
-      {selectedId && data ? (
-        <Panel title="Building details" subtitle="Tap any building below to see its full details.">
+      {selectedBuilding ? (
+        <Panel title="Building details" subtitle="Tap any building above to see its full details.">
           <ul className="mod-list">
-          {visible.filter((b) => b.id === selectedId).map((building) => (
-            <li key={building.id} className="card panel-print mod-item">
+            <li key={selectedBuilding.id} className="card panel-print mod-item">
               <div className="mod-item-head">
-                <h3 className="mod-item-title">{building.name}</h3>
-                <span className="badge">{building.category}</span>
+                <h3 className="mod-item-title">{selectedBuilding.name}</h3>
+                <span className="badge">{selectedBuilding.category}</span>
               </div>
-              {building.description ? <p className="mod-item-desc">{building.description}</p> : null}
+              {selectedBuilding.description ? <p className="mod-item-desc">{selectedBuilding.description}</p> : null}
               <dl className="account-grid">
                 <div className="account-row">
                   <dt>Latitude</dt>
-                  <dd>{building.lat.toFixed(4)}</dd>
+                  <dd>{selectedBuilding.lat.toFixed(4)}</dd>
                 </div>
                 <div className="account-row">
                   <dt>Longitude</dt>
-                  <dd>{building.lng.toFixed(4)}</dd>
+                  <dd>{selectedBuilding.lng.toFixed(4)}</dd>
                 </div>
               </dl>
-              {building.tips.length > 0 ? (
+              {selectedBuilding.tips.length > 0 ? (
                 <ul className="artifact-bullets">
-                  {building.tips.map((tip, index) => (
+                  {selectedBuilding.tips.map((tip, index) => (
                     <li key={index}>{tip}</li>
                   ))}
                 </ul>
@@ -209,7 +209,7 @@ export default function CampusMap({ user }: ModuleViewProps) {
               <div className="mod-actions">
                 <a
                   className="btn-primary"
-                  href={`https://www.openstreetmap.org/?mlat=${building.lat}&mlon=${building.lng}#map=18/${building.lat}/${building.lng}`}
+                  href={`https://www.openstreetmap.org/?mlat=${selectedBuilding.lat}&mlon=${selectedBuilding.lng}#map=18/${selectedBuilding.lat}/${selectedBuilding.lng}`}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -217,8 +217,7 @@ export default function CampusMap({ user }: ModuleViewProps) {
                 </a>
               </div>
             </li>
-          ))}
-        </ul>
+          </ul>
         </Panel>
       ) : null}
 

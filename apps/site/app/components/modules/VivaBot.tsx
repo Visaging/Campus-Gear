@@ -361,6 +361,7 @@ export default function VivaBot({ token, user }: ModuleViewProps) {
               className="btn-primary"
               onClick={() => {
                 if (grade.next_difficulty) setDifficulty(grade.next_difficulty);
+                setTopic("");
                 resetViva();
               }}
             >

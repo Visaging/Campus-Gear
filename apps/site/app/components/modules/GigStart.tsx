@@ -30,9 +30,9 @@ export default function GigStart({ token, user }: ModuleViewProps) {
   const [ideaQuery, setIdeaQuery] = useState("");
   const [ideaCategory, setIdeaCategory] = useState("all");
   const [shuffling, setShuffling] = useState(false);
-  const [estCategory, setEstCategory] = useState("Web");
   const [estHours, setEstHours] = useState("4");
   const [estLevel, setEstLevel] = useState("intermediate");
+  const [estRush, setEstRush] = useState(false);
   const [estimate, setEstimate] = useState<GigEstimateResult | null>(null);
   const [estimating, setEstimating] = useState(false);
   const [bookmarkingId, setBookmarkingId] = useState<string | null>(null);
@@ -81,17 +81,17 @@ export default function GigStart({ token, user }: ModuleViewProps) {
     async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
       if (estimating) return;
-      const hours = Math.max(1, Number.parseFloat(estHours) || 1);
+      const hours = Math.max(0.5, Number.parseFloat(estHours) || 1);
       setEstimating(true);
       try {
-        setEstimate(await estimateGigRate(token, { category: estCategory, hours, experience: estLevel }));
+        setEstimate(await estimateGigRate(token, { hours, level: estLevel, rush: estRush }));
       } catch (err) {
         setFormError(messageFrom(err, "Couldn't estimate gig rate."));
       } finally {
         setEstimating(false);
       }
     },
-    [estCategory, estHours, estLevel, estimating, token],
+    [estHours, estLevel, estRush, estimating, token],
   );
 
   const handleCreate = useCallback(
@@ -245,28 +245,31 @@ export default function GigStart({ token, user }: ModuleViewProps) {
         )}
       </Panel>
 
-      <Panel title="Rate estimator" subtitle="Estimate fair student freelance pricing by category, hours, and level.">
+      <Panel title="Rate estimator" subtitle="Estimate fair student freelance pricing by hours, experience level and rush delivery.">
         <form onSubmit={handleEstimate} noValidate>
           <div className="mod-field-row">
             <div className="field">
-              <label className="field-label" htmlFor="est-cat">Category</label>
-              <select id="est-cat" className="input" value={estCategory} onChange={(e) => setEstCategory(e.target.value)}>
-                {["Web", "Design", "Tutoring", "Writing", "Video", "Data", "Social", "Automation"].map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
               <label className="field-label" htmlFor="est-hours">Hours</label>
-              <input id="est-hours" className="input" type="number" min={1} max={100} value={estHours} onChange={(e) => setEstHours(e.target.value)} />
+              <input id="est-hours" className="input" type="number" min={0.5} max={200} step={0.5} value={estHours} onChange={(e) => setEstHours(e.target.value)} />
             </div>
             <div className="field">
               <label className="field-label" htmlFor="est-lvl">Experience</label>
               <select id="est-lvl" className="input" value={estLevel} onChange={(e) => setEstLevel(e.target.value)}>
                 <option value="beginner">Beginner</option>
                 <option value="intermediate">Intermediate</option>
-                <option value="experienced">Experienced</option>
+                <option value="advanced">Advanced</option>
               </select>
+            </div>
+            <div className="field">
+              <span className="field-label">Delivery</span>
+              <button
+                type="button"
+                className={`chip-toggle${estRush ? " chip-toggle--active" : ""}`}
+                aria-pressed={estRush}
+                onClick={() => setEstRush((prev) => !prev)}
+              >
+                {estRush ? "Rush (+35%) ✓" : "Rush (+35%)"}
+              </button>
             </div>
           </div>
           <div className="mod-actions">
@@ -277,8 +280,8 @@ export default function GigStart({ token, user }: ModuleViewProps) {
         </form>
         {estimate ? (
           <div className="mod-result" style={{ marginTop: "0.75rem" }}>
-            <p className="mod-score-line">₹{Math.round(estimate.suggested_low)} – ₹{Math.round(estimate.suggested_high)}</p>
-            <p className="mod-panel-sub">~₹{Math.round(estimate.hourly_rate)}/hr · {estimate.note}</p>
+            <p className="mod-score-line">₹{estimate.low_inr} – ₹{estimate.high_inr}</p>
+            <p className="mod-panel-sub">Typical ~₹{estimate.mid_inr} · {estimate.note}</p>
           </div>
         ) : null}
       </Panel>
@@ -315,7 +318,7 @@ export default function GigStart({ token, user }: ModuleViewProps) {
             }}
           >
             <option value="all">All categories</option>
-            {["Design", "Web", "Tutoring", "Writing", "Video", "Data", "Social", "Automation"].map((c) => (
+            {["Design", "Development", "Writing", "Tutoring", "Video", "Data", "Photography"].map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
           </select>

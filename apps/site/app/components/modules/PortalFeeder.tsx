@@ -12,7 +12,7 @@ import {
   type PortalSnapshotResponse,
   type PortalStatus,
 } from "@/lib/api";
-import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, formatWhen, messageFrom, type ModuleViewProps } from "./_ui";
+import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, formatWhen, messageFrom, type ModuleViewProps } from "./_ui";
 
 export default function PortalFeeder({ token, user }: ModuleViewProps) {
   const [snapshot, setSnapshot] = useState<PortalSnapshotResponse | null>(null);
@@ -53,19 +53,20 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
     } finally {
       setSyncing(false);
     }
-  }, [token]);
+  }, [load, token]);
 
   const handleRefreshCredentials = useCallback(async () => {
     setRefreshing(true);
     try {
       await portalDisconnect(token);
       setRefreshing(false);
-      setSyncNotice("Credentials refreshed — reconnect your portal.");
+      setSyncNotice("Credentials cleared — reconnect your portal to store fresh ones.");
+      void load();
     } catch (err) {
       setRefreshing(false);
       setError(messageFrom(err, "Couldn't refresh credentials. Try again."));
     }
-  }, [token]);
+  }, [load, token]);
 
   if (loading) return <Loading label="Loading your portal data…" />;
 
@@ -140,6 +141,7 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
             className="btn-ghost"
             onClick={() => void handleRefreshCredentials()}
             disabled={refreshing}
+            title="Clears the stored CUIMS credentials so you can reconnect with fresh ones"
           >
             {refreshing ? "Refreshing…" : "Refresh credentials"}
           </button>
@@ -147,6 +149,7 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
             Open Portal Feeder
           </Link>
         </div>
+        <SuccessNote message={syncNotice} />
         {snapshot?.credential_health && snapshot.credential_health !== "healthy" ? (
           <div className="mod-actions" style={{ marginTop: "0.75rem" }}>
             <span className="artifact-pill">⚠ Credential health: {snapshot.credential_health}</span>

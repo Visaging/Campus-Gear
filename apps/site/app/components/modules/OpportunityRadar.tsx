@@ -24,6 +24,27 @@ function formatList(value: string): string {
   return parts.length > 0 ? parts.join(", ") : "All";
 }
 
+/** Friendly label for an opportunity_type value ("open-source" -> "Open Source"). */
+function typeLabel(value: string): string {
+  const key = value.trim().toLowerCase();
+  switch (key) {
+    case "internship":
+      return "Internship";
+    case "hackathon":
+      return "Hackathon";
+    case "scholarship":
+      return "Scholarship";
+    case "fellowship":
+      return "Fellowship";
+    case "open-source":
+      return "Open Source";
+    case "competition":
+      return "Competition";
+    default:
+      return key ? key.charAt(0).toUpperCase() + key.slice(1) : "Opportunity";
+  }
+}
+
 export default function OpportunityRadar({ token, user }: ModuleViewProps) {
   const [data, setData] = useState<OpportunitiesResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,7 +137,7 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
       setActionError(null);
       setNotice(null);
       try {
-        const res = await applyOpportunity(token, opp.id);
+        const res = await applyOpportunity(token, opp.id, !opp.saved);
         setData((prev) => {
           if (!prev) return prev;
           return {
@@ -287,6 +308,9 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
               { id: "internship", label: "Internships" },
               { id: "scholarship", label: "Scholarships" },
               { id: "hackathon", label: "Hackathons" },
+              { id: "fellowship", label: "Fellowships" },
+              { id: "open-source", label: "Open Source" },
+              { id: "competition", label: "Competitions" },
             ].map((item) => (
               <button
                 key={item.id}
@@ -350,16 +374,16 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
                   <div>
                     <h3 className="mod-item-title">{opp.title}</h3>
                     <p className="mod-panel-sub">
-                      {opp.opportunity_type} · Match {Math.round(opp.match_score)}%
+                      {typeLabel(opp.opportunity_type)} · Match {Math.round(opp.match_score)}%
                     </p>
                   </div>
                   <span className={`artifact-pill ${opp.eligible ? "artifact-pill--ok" : ""}`}>
                     {opp.eligible ? "Eligible ✓" : "Not eligible"}
                   </span>
-                  {opp.days_left > 0 && opp.days_left <= 7 ? (
-                    <span className="artifact-pill artifact-pill--urgent">Closes in {opp.days_left}d</span>
-                  ) : opp.days_left === 0 ? (
-                    <span className="artifact-pill artifact-pill--urgent">Closes today</span>
+                  {opp.days_left !== null && opp.days_left >= 0 && opp.days_left <= 7 ? (
+                    <span className="artifact-pill artifact-pill--urgent">
+                      {opp.days_left === 0 ? "Closes today" : `Closes in ${opp.days_left}d`}
+                    </span>
                   ) : null}
                 </div>
 
@@ -371,7 +395,13 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
                     <dd>
                       {formatDate(opp.deadline)}{" "}
                       <span className="muted">
-                        ({opp.days_left > 0 ? `${opp.days_left} day${opp.days_left === 1 ? "" : "s"} left` : "closes today"})
+                        ({opp.days_left === null
+                          ? "deadline unknown"
+                          : opp.days_left < 0
+                            ? "deadline passed"
+                            : opp.days_left === 0
+                              ? "closes today"
+                              : `${opp.days_left} day${opp.days_left === 1 ? "" : "s"} left`})
                       </span>
                     </dd>
                   </div>
@@ -404,10 +434,10 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
                   >
                     {busy ? (
                       <>
-                        <span className="spinner" aria-hidden="true" /> Saving…
+                        <span className="spinner" aria-hidden="true" /> {opp.saved ? "Removing…" : "Saving…"}
                       </>
                     ) : opp.saved ? (
-                      "Saved ✓"
+                      "Saved ✓ (tap to remove)"
                     ) : (
                       "Save to my list"
                     )}

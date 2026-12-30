@@ -21,6 +21,15 @@ function parseWhen(value: string): string | null {
   return parsed.toISOString();
 }
 
+/** Chronological order by start time; events without a parsable start go last. */
+function sortByStart(list: CalEvent[]): CalEvent[] {
+  const time = (ev: CalEvent) => {
+    const t = new Date(ev.starts_at).getTime();
+    return Number.isFinite(t) ? t : Number.MAX_SAFE_INTEGER;
+  };
+  return [...list].sort((a, b) => time(a) - time(b));
+}
+
 export default function CampusCal({ token, user }: ModuleViewProps) {
   const [events, setEvents] = useState<CalEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,7 +91,7 @@ export default function CampusCal({ token, user }: ModuleViewProps) {
     setError(null);
     try {
       const res = await getCalEvents();
-      setEvents(res.events);
+      setEvents(sortByStart(res.events));
     } catch (err) {
       setError(messageFrom(err, "Couldn't load the calendar."));
     } finally {
@@ -136,7 +145,7 @@ export default function CampusCal({ token, user }: ModuleViewProps) {
           location: location.trim() || undefined,
           is_public: true,
         });
-        setEvents((prev) => [res.event, ...prev]);
+        setEvents((prev) => sortByStart([res.event, ...prev]));
         setClubName("");
         setTitle("");
         setStartsAt("");

@@ -150,6 +150,7 @@ pub struct ResumeFull {
     pub id: String,
     pub title: String,
     pub version: i64,
+    pub template: String,
     pub created_at: String,
     pub content: ResumeContent,
 }
@@ -645,7 +646,7 @@ pub async fn generate(
 
     db.execute(
         "INSERT OR REPLACE INTO resume_docs (resume_id, content, template) VALUES (?1, ?2, ?3)",
-        libsql::params![id.clone(), content_json, template],
+        libsql::params![id.clone(), content_json, template.clone()],
     )
     .await
     .map_err(|e| ApiError::internal("failed to insert resume content", e))?;
@@ -655,6 +656,7 @@ pub async fn generate(
             id,
             title,
             version,
+            template,
             created_at,
             content,
         },
@@ -740,6 +742,7 @@ pub async fn detail(
             id: row.get::<String>(0).unwrap_or_default(),
             title: row.get::<String>(1).unwrap_or_default(),
             version: row.get::<i64>(2).unwrap_or(0),
+            template: content.template.clone(),
             created_at: row.get::<String>(3).unwrap_or_default(),
             content,
         },

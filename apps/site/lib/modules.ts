@@ -210,12 +210,12 @@ export const MODULES: GearModule[] = [
     id: "campusmap",
     n: 12,
     title: "CampusMap",
-    subtitle: "3D campus navigation",
+    subtitle: "Campus navigation map",
     category: "life",
     description:
-      "Find buildings, labs and food spots on campus with local tips, in a 3D view you can spin.",
+      "Find buildings, labs and food spots on campus with local tips on an interactive OpenStreetMap view.",
     points: [
-      "3D campus view",
+      "Interactive campus map",
       "Building tips and directions",
       "Share the campus map",
     ],

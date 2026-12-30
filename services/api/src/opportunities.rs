@@ -344,7 +344,7 @@ pub struct OppDto {
     pub match_score: f64,
     pub eligible: bool,
     pub saved: bool,
-    pub days_left: i64,
+    pub days_left: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -361,6 +361,9 @@ pub struct ListResponse {
 pub struct ApplyRequest {
     #[validate(length(min = 1, max = 128, message = "opportunity_id is required (max 128 characters)"))]
     pub opportunity_id: String,
+    /// `true` (default) saves the opportunity to the user's list; `false` removes it.
+    #[serde(default)]
+    pub saved: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -486,7 +489,7 @@ fn score_opportunity(
     branches: &str,
     years: &str,
     min_cgpa: f64,
-    days_left: i64,
+    days_left: Option<i64>,
 ) -> (f64, bool) {
     let mut score = 30.0f64;
     let mut eligible = true;
@@ -532,23 +535,21 @@ fn score_opportunity(
         eligible = false;
     }
 
-    // Deadline urgency.
-    if days_left < 0 {
-        eligible = false;
-    } else if days_left <= 30 {
-        score += 15.0;
-    } else {
-        score += 5.0;
+    // Deadline urgency. An unknown deadline is neither urgent nor disqualifying.
+    match days_left {
+        Some(d) if d < 0 => eligible = false,
+        Some(d) if d <= 30 => score += 15.0,
+        Some(_) => score += 5.0,
+        None => {}
     }
 
     (score.clamp(0.0, 100.0).round(), eligible)
 }
 
-fn days_until(deadline: &str, today: NaiveDate) -> i64 {
-    match NaiveDate::parse_from_str(deadline.trim(), "%Y-%m-%d") {
-        Ok(d) => (d - today).num_days(),
-        Err(_) => 0,
-    }
+fn days_until(deadline: &str, today: NaiveDate) -> Option<i64> {
+    NaiveDate::parse_from_str(deadline.trim(), "%Y-%m-%d")
+        .ok()
+        .map(|d| (d - today).num_days())
 }
 
 #[derive(Deserialize, Default)]
@@ -984,7 +985,11 @@ pub async fn list(
         b.match_score
             .partial_cmp(&a.match_score)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.days_left.cmp(&b.days_left))
+            .then(
+                a.days_left
+                    .unwrap_or(i64::MAX)
+                    .cmp(&b.days_left.unwrap_or(i64::MAX)),
+            )
     });
 
     Ok(Json(ListResponse {
@@ -1000,7 +1005,8 @@ pub async fn list(
     }))
 }
 
-/// POST /opportunities/apply — save/star an opportunity (idempotent).
+/// POST /opportunities/apply — save or remove an opportunity from the user's
+/// list (idempotent).
 pub async fn apply(
     State(db): State<DbPool>,
     headers: HeaderMap,
@@ -1014,6 +1020,7 @@ pub async fn apply(
     if opp_id.is_empty() {
         return Err(ApiError::bad_request("opportunity_id is required"));
     }
+    let want_saved = req.saved.unwrap_or(true);
 
     let title = {
         let mut rows = db
@@ -1049,8 +1056,8 @@ pub async fn apply(
             .map(|row| row.get::<String>(0).unwrap_or_default())
     };
 
-    match existing {
-        Some(match_id) => {
+    match (existing, want_saved) {
+        (Some(match_id), true) => {
             db.execute(
                 "UPDATE opp_matches SET is_notified = 1 WHERE id = ?1",
                 libsql::params![match_id],
@@ -1058,7 +1065,15 @@ pub async fn apply(
             .await
             .map_err(|e| ApiError::internal("failed to update match", e))?;
         }
-        None => {
+        (Some(match_id), false) => {
+            db.execute(
+                "UPDATE opp_matches SET is_notified = 0 WHERE id = ?1",
+                libsql::params![match_id],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to update match", e))?;
+        }
+        (None, true) => {
             let id = Uuid::new_v4().to_string();
             db.execute(
                 "INSERT INTO opp_matches (id, user_id, opportunity_id, match_score, is_notified) VALUES (?1, ?2, ?3, 0.0, 1)",
@@ -1067,10 +1082,11 @@ pub async fn apply(
             .await
             .map_err(|e| ApiError::internal("failed to insert match", e))?;
         }
+        (None, false) => {}
     }
 
     Ok(Json(ApplyResponse {
-        saved: true,
+        saved: want_saved,
         opportunity_id: opp_id,
         title,
     }))

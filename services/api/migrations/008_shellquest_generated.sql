@@ -12,14 +12,14 @@ CREATE TABLE IF NOT EXISTS quests (
     level INTEGER NOT NULL DEFAULT 1,
     xp_reward INTEGER NOT NULL DEFAULT 10,
     source TEXT NOT NULL DEFAULT 'generated',
-    created_at TEXT NOT NULL DEFAULT datetime('now')
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS quest_answers (
     id TEXT PRIMARY KEY,
     quest_id TEXT NOT NULL REFERENCES quests(id) ON DELETE CASCADE,
     answer_text TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT datetime('now')
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_quests_user_track ON quests(user_id, track);

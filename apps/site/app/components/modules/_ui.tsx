@@ -185,16 +185,44 @@ export function lines(value: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+/** Parses date/datetime strings. Date-only values ("YYYY-MM-DD") and
+ * "YYYY-MM-DD HH:MM(:SS)" values are read as local time — `new Date()` would
+ * treat date-only strings as UTC midnight, which shows the previous day in
+ * IST and other positive-offset time zones. */
+function parseDateish(value: string): Date | null {
+  const s = value.trim();
+  if (!s) return null;
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (dateOnly) {
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const local = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (local) {
+    const d = new Date(
+      Number(local[1]),
+      Number(local[2]) - 1,
+      Number(local[3]),
+      Number(local[4]),
+      Number(local[5]),
+      Number(local[6] ?? 0),
+    );
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export function formatWhen(value: string | null | undefined): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  if (!value || !value.trim()) return "—";
+  const date = parseDateish(value);
+  if (!date) return value;
   return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function formatDate(value: string | null | undefined): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  if (!value || !value.trim()) return "—";
+  const date = parseDateish(value);
+  if (!date) return value;
   return date.toLocaleDateString(undefined, { dateStyle: "medium" });
 }

@@ -30,6 +30,12 @@ const MIGRATION_005: &str = include_str!("../migrations/005_worker.sql");
 /// with PRAGMA-guarded ALTERs below because ADD COLUMN is not idempotent).
 const MIGRATION_006: &str = include_str!("../migrations/006_profile.sql");
 
+/// ShellQuest generated quests (hybrid curated + LLM-generated questions).
+const MIGRATION_008: &str = include_str!("../migrations/008_shellquest_generated.sql");
+
+/// Streak per-day check-in history (activity calendar).
+const MIGRATION_009: &str = include_str!("../migrations/009_streak_checkins.sql");
+
 pub async fn connect() -> Result<DbPool, DbError> {
     let db_url = std::env::var("DATABASE_URL")
         .ok()
@@ -127,6 +133,20 @@ pub async fn connect_url(db_url: &str) -> Result<DbPool, DbError> {
     ensure_column(&conn, "resume_docs", "template", "TEXT NOT NULL DEFAULT 'classic'").await?;
     ensure_column(&conn, "gig_profiles", "is_bookmarked", "INTEGER NOT NULL DEFAULT 0").await?;
 
+    // ShellQuest generated quests (008). Older databases have a legacy `quests`
+    // table from 001 — upgrade its columns first so the indexes in 008 apply.
+    // Existing rows default to source = 'legacy' so they never surface as
+    // generated quests.
+    if table_exists(&conn, "quests").await? {
+        ensure_column(&conn, "quests", "track", "TEXT NOT NULL DEFAULT ''").await?;
+        ensure_column(&conn, "quests", "prompt", "TEXT NOT NULL DEFAULT ''").await?;
+        ensure_column(&conn, "quests", "hint", "TEXT").await?;
+        ensure_column(&conn, "quests", "level", "INTEGER NOT NULL DEFAULT 1").await?;
+        ensure_column(&conn, "quests", "source", "TEXT NOT NULL DEFAULT 'legacy'").await?;
+    }
+    conn.execute_batch(MIGRATION_008).await?;
+    conn.execute_batch(MIGRATION_009).await?;
+
     tracing::info!(
         database_url = %redact_db_url(db_url),
         kind = if remote { "remote" } else { "local" },
@@ -158,6 +178,14 @@ async fn ensure_column(
     )
     .await?;
     Ok(())
+}
+
+/// True when `table` already exists in the connected database.
+async fn table_exists(conn: &Connection, table: &str) -> Result<bool, DbError> {
+    let mut rows = conn
+        .query(&format!("PRAGMA table_info({})", table), ())
+        .await?;
+    Ok(rows.next().await?.is_some())
 }
 
 #[cfg(test)]

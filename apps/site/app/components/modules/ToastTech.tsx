@@ -90,7 +90,12 @@ export default function ToastTech({ token, user }: ModuleViewProps) {
         setTitle("");
         setDuration("");
         setTranscript("");
-        setMetrics(await getToastMetrics(token));
+        setSaving(false);
+        try {
+          setMetrics(await getToastMetrics(token));
+        } catch {
+          // Metrics refresh is best-effort; the result is already shown.
+        }
       } catch (err) {
         setFormError(messageFrom(err, "Couldn't score that speech. Try again."));
       } finally {

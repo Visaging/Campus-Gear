@@ -627,7 +627,7 @@ export default function FirstResume({ token, user }: ModuleViewProps) {
       )}
 
       {resume && content ? (
-        <Panel title={resume.title} subtitle={`v${resume.version} · ${resume.template ?? template} template · ${formatDate(resume.created_at)}`}>
+        <Panel title={resume.title} subtitle={`v${resume.version} · ${resume.template ?? content.template ?? template} template · ${formatDate(resume.created_at)}`}>
           <dl className="account-grid">
             <div className="account-row">
               <dt>Name</dt>

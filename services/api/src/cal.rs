@@ -4,6 +4,7 @@
 //! POST /cal/events -> add a club event to the shared calendar (auth required)
 
 use axum::{extract::State, http::HeaderMap, Json};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
@@ -148,6 +149,122 @@ pub async fn create_event(
     }))
 }
 
+/// A parsed event timestamp as stored in `cal_events`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Date-only value ("YYYY-MM-DD") — rendered as an all-day event.
+    Date(NaiveDate),
+    /// Local wall-clock time ("YYYY-MM-DD HH:MM") — rendered as floating time.
+    Floating(NaiveDateTime),
+    /// Time with an explicit offset / `Z` — rendered in UTC.
+    Utc(DateTime<Utc>),
+}
+
+/// Parse the loose timestamp formats stored in `cal_events`.
+fn parse_when(raw: &str) -> Option<When> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(When::Utc(dt.with_timezone(&Utc)));
+    }
+    let normalized = s.replace('T', " ");
+    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(dt) = NaiveDateTime::parse_from_str(normalized.trim(), fmt) {
+            return Some(When::Floating(dt));
+        }
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return Some(When::Date(d));
+    }
+    None
+}
+
+/// Build the DTSTART/DTEND lines for an event. Returns `None` when the start
+/// timestamp cannot be parsed.
+fn ics_start_end(starts_raw: &str, ends_raw: &str) -> Option<(String, String)> {
+    let start = parse_when(starts_raw)?;
+    let end = parse_when(ends_raw);
+    match start {
+        When::Date(d) => {
+            let end_date = match end {
+                Some(When::Date(e)) if e > d => e,
+                _ => d + Duration::days(1),
+            };
+            Some((
+                format!("DTSTART;VALUE=DATE:{}", d.format("%Y%m%d")),
+                format!("DTEND;VALUE=DATE:{}", end_date.format("%Y%m%d")),
+            ))
+        }
+        When::Floating(dt) => {
+            let end_dt = match end {
+                Some(When::Floating(e)) if e > dt => e,
+                _ => dt + Duration::hours(1),
+            };
+            Some((
+                format!("DTSTART:{}", dt.format("%Y%m%dT%H%M%S")),
+                format!("DTEND:{}", end_dt.format("%Y%m%dT%H%M%S")),
+            ))
+        }
+        When::Utc(dt) => {
+            let end_dt = match end {
+                Some(When::Utc(e)) if e > dt => e,
+                _ => dt + Duration::hours(1),
+            };
+            Some((
+                format!("DTSTART:{}", dt.format("%Y%m%dT%H%M%SZ")),
+                format!("DTEND:{}", end_dt.format("%Y%m%dT%H%M%SZ")),
+            ))
+        }
+    }
+}
+
+/// Escape a TEXT value per RFC 5545 section 3.3.11.
+fn escape_ics_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\r' => {}
+            '\n' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Render one VEVENT block for the given row fields.
+fn ics_event(
+    id: &str,
+    club: &str,
+    title: &str,
+    desc: &str,
+    starts: &str,
+    ends: &str,
+    loc: &str,
+) -> Option<String> {
+    let (dtstart, dtend) = ics_start_end(starts, ends)?;
+    let summary = if club.trim().is_empty() {
+        title.to_string()
+    } else {
+        format!("{} ({})", title, club)
+    };
+    let uid = escape_ics_text(&format!("{}@campusos.local", id));
+    Some(format!(
+        "BEGIN:VEVENT\r\nUID:{}\r\nDTSTAMP:{}\r\n{}\r\n{}\r\nSUMMARY:{}\r\nLOCATION:{}\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\n",
+        uid,
+        Utc::now().format("%Y%m%dT%H%M%SZ"),
+        dtstart,
+        dtend,
+        escape_ics_text(&summary),
+        escape_ics_text(loc),
+        escape_ics_text(desc),
+    ))
+}
+
 /// GET /cal/export.ics — export public campus events as an iCalendar feed.
 pub async fn export_ics(State(db): State<DbPool>) -> Result<(axum::http::HeaderMap, String), ApiError> {
     let mut rows = db
@@ -169,15 +286,12 @@ pub async fn export_ics(State(db): State<DbPool>) -> Result<(axum::http::HeaderM
         let club = row.get::<String>(1).unwrap_or_default();
         let title = row.get::<String>(2).unwrap_or_default();
         let desc = row.get::<String>(3).unwrap_or_default();
-        let starts = row.get::<String>(4).unwrap_or_default().replace(['-', ':', ' '], "");
-        let ends = row.get::<String>(5).unwrap_or_default().replace(['-', ':', ' '], "");
+        let starts = row.get::<String>(4).unwrap_or_default();
+        let ends = row.get::<String>(5).unwrap_or_default();
         let loc = row.get::<String>(6).unwrap_or_default();
-        let dtstart = if starts.len() >= 8 { &starts[..8] } else { "20250101" };
-        let dtend = if ends.len() >= 8 { &ends[..8] } else { dtstart };
-        ics.push_str(&format!(
-            "BEGIN:VEVENT\r\nUID:{id}@campusos.local\r\nDTSTART;VALUE=DATE:{dtstart}\r\nDTEND;VALUE=DATE:{dtend}\r\nSUMMARY:{title} ({club})\r\nLOCATION:{loc}\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\n",
-            desc.replace('\n', " ")
-        ));
+        if let Some(block) = ics_event(&id, &club, &title, &desc, &starts, &ends, &loc) {
+            ics.push_str(&block);
+        }
     }
     ics.push_str("END:VCALENDAR\r\n");
 
@@ -191,4 +305,71 @@ pub async fn export_ics(State(db): State<DbPool>) -> Result<(axum::http::HeaderM
         axum::http::HeaderValue::from_static("attachment; filename=\"campuscal.ics\""),
     );
     Ok((headers, ics))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_ics_text_handles_special_characters() {
+        assert_eq!(escape_ics_text("a,b;c\\d\ne"), "a\\,b\\;c\\\\d\\ne");
+        assert_eq!(escape_ics_text("plain"), "plain");
+    }
+
+    #[test]
+    fn local_datetime_keeps_time() {
+        let (start, end) = ics_start_end("2026-03-15 17:00", "2026-03-15 19:00").unwrap();
+        assert_eq!(start, "DTSTART:20260315T170000");
+        assert_eq!(end, "DTEND:20260315T190000");
+    }
+
+    #[test]
+    fn missing_or_invalid_end_defaults_to_one_hour() {
+        let (start, end) = ics_start_end("2026-03-15 17:00", "").unwrap();
+        assert_eq!(start, "DTSTART:20260315T170000");
+        assert_eq!(end, "DTEND:20260315T180000");
+
+        let (_, end) = ics_start_end("2026-03-15 17:00", "2026-03-15 17:00").unwrap();
+        assert_eq!(end, "DTEND:20260315T180000");
+    }
+
+    #[test]
+    fn iso_utc_timestamps_export_as_utc() {
+        let (start, end) =
+            ics_start_end("2026-03-15T11:30:00.000Z", "2026-03-15T13:00:00.000Z").unwrap();
+        assert_eq!(start, "DTSTART:20260315T113000Z");
+        assert_eq!(end, "DTEND:20260315T130000Z");
+    }
+
+    #[test]
+    fn date_only_becomes_all_day_with_next_day_end() {
+        let (start, end) = ics_start_end("2026-03-15", "2026-03-15").unwrap();
+        assert_eq!(start, "DTSTART;VALUE=DATE:20260315");
+        assert_eq!(end, "DTEND;VALUE=DATE:20260316");
+    }
+
+    #[test]
+    fn unparsable_start_skips_event() {
+        assert!(ics_event("id", "Club", "Title", "", "not a date", "", "").is_none());
+    }
+
+    #[test]
+    fn event_escapes_text_fields() {
+        let block = ics_event(
+            "e1",
+            "Coding, Club",
+            "Workshop; Test",
+            "Line one\nLine two",
+            "2026-03-15 17:00",
+            "2026-03-15 19:00",
+            "Room 1, Block 2",
+        )
+        .unwrap();
+        assert!(block.contains("SUMMARY:Workshop\\; Test (Coding\\, Club)"));
+        assert!(block.contains("LOCATION:Room 1\\, Block 2"));
+        assert!(block.contains("DESCRIPTION:Line one\\nLine two"));
+        assert!(block.contains("DTSTART:20260315T170000"));
+        assert!(block.contains("DTEND:20260315T190000"));
+    }
 }

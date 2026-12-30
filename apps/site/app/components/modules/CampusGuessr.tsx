@@ -33,14 +33,17 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
   const [started, setStarted] = useState(false);
   const [roundHistory, setRoundHistory] = useState<GuessrResult[]>([]);
   const [streakDays, setStreakDays] = useState<number>(0);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
 
   const loadLeaderboard = useCallback(async () => {
     try {
       const res = await getGuessrLeaderboard(token);
       setLeaderboard(res.leaderboard);
       setMe(res.me);
-    } catch {
+      setLeaderboardError(null);
+    } catch (err) {
       // Leaderboard refresh is best-effort; the round flow still works.
+      setLeaderboardError(messageFrom(err, "Couldn't load the leaderboard."));
     }
   }, [token]);
 
@@ -60,6 +63,18 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    try {
+      const lastPlayed = window.localStorage.getItem("guessr_last_played");
+      const stored = Number.parseInt(window.localStorage.getItem("guessr_streak_days") ?? "0", 10) || 0;
+      const today = new Date().toDateString();
+      const yesterday = new Date(Date.now() - 86400000).toDateString();
+      setStreakDays(lastPlayed === today || lastPlayed === yesterday ? stored : 0);
+    } catch {
+      // Ignore storage errors in private browsing.
+    }
+  }, []);
 
   const startRound = useCallback(async () => {
     if (starting) return;
@@ -106,11 +121,14 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
           setRoundHistory((prev) => [res.result!, ...prev]);
           try {
             const lastPlayed = window.localStorage.getItem("guessr_last_played");
+            const stored = Number.parseInt(window.localStorage.getItem("guessr_streak_days") ?? "0", 10) || 0;
             const today = new Date().toDateString();
             const yesterday = new Date(Date.now() - 86400000).toDateString();
-            const nextStreak = lastPlayed === yesterday ? streakDays + 1 : lastPlayed === today ? streakDays : 1;
+            const nextStreak =
+              lastPlayed === yesterday ? stored + 1 : lastPlayed === today ? Math.max(stored, 1) : 1;
             setStreakDays(nextStreak);
             window.localStorage.setItem("guessr_last_played", today);
+            window.localStorage.setItem("guessr_streak_days", String(nextStreak));
           } catch {
             // Ignore storage errors in private browsing.
           }
@@ -165,8 +183,6 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
                 <>
                   <span className="spinner" aria-hidden="true" /> Loading a spot…
                 </>
-              ) : started ? (
-                "Start a round"
               ) : (
                 "Start a round"
               )}
@@ -322,8 +338,8 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
       {roundHistory.length > 0 ? (
         <Panel title="Round history">
           <ul className="mod-list">
-            {roundHistory.slice(0, 5).map((r) => (
-              <li key={r.photo_id} className="card panel-print mod-item">
+            {roundHistory.slice(0, 5).map((r, index) => (
+              <li key={`${r.photo_id}-${index}`} className="card panel-print mod-item">
                 <div className="mod-item-head">
                   <div>
                     <h3 className="mod-item-title">{r.score} / 1000</h3>
@@ -340,7 +356,16 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
       ) : null}
 
       <Panel title="Leaderboard">
-        {leaderboard.length === 0 ? (
+        {leaderboardError ? (
+          <>
+            <ErrorNote message={leaderboardError} />
+            <div className="mod-actions">
+              <button type="button" className="btn-outline" onClick={() => void loadLeaderboard()}>
+                Try again
+              </button>
+            </div>
+          </>
+        ) : leaderboard.length === 0 ? (
           <p className="muted">No rounds played yet — be the first to score!</p>
         ) : (
           <ol className="mod-list mod-numbered">

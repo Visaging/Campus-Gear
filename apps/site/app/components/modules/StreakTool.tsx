@@ -116,8 +116,10 @@ export default function StreakTool({ token, user }: ModuleViewProps) {
   const checkedFromStatus = (status.last_activity_date ?? "").slice(0, 10) === todayIso;
   const checkedIn = checkedFromResult || checkedFromStatus;
   const daysLabel = `${status.current_streak} day${status.current_streak === 1 ? "" : "s"}`;
-  const xpTotal = Math.max(0, status.xp + Math.max(0, status.xp_to_next_level));
-  const xpPct = xpTotal > 0 ? Math.min(100, Math.round((status.xp / xpTotal) * 100)) : 0;
+  const nextLevelXp = status.xp + Math.max(0, status.xp_to_next_level);
+  const baseXp = status.level <= 1 ? 0 : Math.max(0, nextLevelXp - 100);
+  const span = Math.max(1, nextLevelXp - baseXp);
+  const xpPct = Math.min(100, Math.max(0, Math.round(((status.xp - baseXp) / span) * 100)));
 
   return (
     <div className="mod-stack">
@@ -206,9 +208,9 @@ export default function StreakTool({ token, user }: ModuleViewProps) {
         ) : null}
       </Panel>
 
-      {/* Streak calendar heatmap — client-side visual of check-ins per day */}
-      <Panel title="Activity calendar" subtitle="Fill in days by checking in. Darker = more activity this year.">
-        <StreakCalendar />
+      {/* Streak calendar heatmap — filled days come from the backend check-in history */}
+      <Panel title="Activity calendar" subtitle="Last 90 days — filled days are days you checked in.">
+        <StreakCalendar checkinDates={status.checkin_dates ?? []} />
       </Panel>
 
       {status.perks && status.perks.length > 0 ? (
@@ -264,72 +266,60 @@ export default function StreakTool({ token, user }: ModuleViewProps) {
   );
 }
 
-/* ── Streak activity calendar (client-side heatmap) ────────────────────────── */
+/* ── Streak activity calendar (backend check-in history) ───────────────────── */
 
-function StreakCalendar() {
-  const [checkedDates, setCheckedDates] = useState<Set<string>>(new Set());
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+function StreakCalendar({ checkinDates }: { checkinDates: string[] }) {
+  // Check-in dates are recorded in UTC by the API, so the calendar grid uses
+  // UTC day boundaries too — otherwise the highlighted cell can be off by one
+  // for users whose local midnight differs from UTC midnight.
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const isoUtc = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-  // Build the last 90 days.
-  const days: Date[] = [];
+  // Build the last 90 days, oldest first.
+  const days: number[] = [];
   for (let i = 89; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
-    days.push(d);
+    days.push(todayUtc - i * 86400000);
   }
 
-  // Seed from localStorage best-effort — real check-ins come from the backend status.
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem("campusgear_streak_dates");
-      if (raw) setCheckedDates(new Set(JSON.parse(raw)));
-    } catch {
-      // best-effort only
-    }
-  }, []);
+  const checkedDates = new Set(checkinDates.map((s) => s.slice(0, 10)));
+  const checkedInWindow = days.filter((d) => checkedDates.has(isoUtc(d))).length;
 
-  // Intensity buckets 0-4 (no data to darkest).
-  const intensity = (date: Date): number => {
-    const iso = date.toISOString().slice(0, 10);
-    if (checkedDates.has(iso)) return 3;
-    return 0;
-  };
-
-  const weekdayLabel = (d: Date) => d.toLocaleDateString(undefined, { weekday: "short" });
-  const monthLabel = (d: Date) => d.toLocaleDateString(undefined, { month: "short" });
-
-  const cols = 14; // weeks
-  const rows = 7;
+  const weekdayLabel = (ms: number) =>
+    new Date(ms).toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" });
+  const weeks = 14; // 14 week columns × 7 rows = 98 slots, 90 filled
 
   return (
     <div className="mod-streak-calendar">
-      <div className="mod-streak-calendar-grid" style={{ gridTemplateColumns: `repeat(${cols}, 20px)` }}>
-        {/* weekday labels */}
-        {Array.from({ length: rows }).map((_, i) => (
-          <div key={i} className="mod-streak-calendar-day-label" aria-hidden="true">
-            {weekdayLabel(new Date(2024, 0, i + 1))}
+      <div
+        className="mod-streak-calendar-grid"
+        style={{ gridTemplateColumns: `auto repeat(${weeks}, 20px)` }}
+      >
+        {/* weekday labels — first column, one per row */}
+        {days.slice(0, 7).map((d) => (
+          <div key={`label-${new Date(d).getUTCDay()}`} className="mod-streak-calendar-day-label" aria-hidden="true">
+            {weekdayLabel(d)}
           </div>
         ))}
-        {/* day cells */}
+        {/* day cells — chronological order fills each week column top to bottom */}
         {days.map((d) => {
-          const iso = d.toISOString().slice(0, 10);
-          const level = intensity(d);
-          const isToday = d.getTime() === today.getTime();
-          const isMonthStart = d.getDate() === 1;
+          const iso = isoUtc(d);
+          const checked = checkedDates.has(iso);
+          const isToday = d === todayUtc;
           return (
             <div
               key={iso}
-              className={`mod-streak-calendar-day level-${level} ${isToday ? "today" : ""}`}
-              title={`${iso} · ${level > 0 ? "checked in" : "no activity"}`}
-            >
-              {isMonthStart ? (
-                <span className="mod-streak-calendar-month-label">{monthLabel(d)}</span>
-              ) : null}
-            </div>
+              className={`mod-streak-calendar-day level-${checked ? 3 : 0}${isToday ? " today" : ""}`}
+              title={`${iso} · ${checked ? "checked in" : "no check-in"}`}
+            />
           );
         })}
       </div>
+      <p className="mod-panel-sub" style={{ marginTop: "0.5rem" }}>
+        {checkedInWindow > 0
+          ? `${checkedInWindow} check-in day${checkedInWindow === 1 ? "" : "s"} in the last 90 days.`
+          : "No check-ins in the last 90 days yet."}
+      </p>
     </div>
   );
 }
