@@ -43,14 +43,18 @@ jobs:
             exit 1
           fi
 
+      # pnpm must be on PATH before setup-node when `cache: 'pnpm'` is enabled —
+      # setup-node resolves the store path by running `pnpm store path`.
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: 'pnpm'
-
-      - name: Install pnpm
-        run: corepack enable && corepack prepare pnpm@12.31.0 --activate
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
