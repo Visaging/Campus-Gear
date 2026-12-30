@@ -797,7 +797,7 @@ pub struct AiSprintChallenge {
 
 /// POST /sprint/ai-challenges — generate AI-powered sprint challenges tailored to user skills.
 pub async fn generate_ai_challenges(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<SprintChallengeRequest>,
 ) -> Result<Json<SprintChallengeResponse>, ApiError> {
     validate_body(&req)?;

@@ -53,7 +53,6 @@ pub struct GenerateResponse {
 struct GradeResult {
     correct: bool,
     feedback: String,
-    confidence: f32,
 }
 
 struct TrackDef {
@@ -1234,7 +1233,6 @@ async fn grade_answer(
         return GradeResult {
             correct: true,
             feedback: "Correct!".to_string(),
-            confidence: 1.0,
         };
     }
 
@@ -1244,7 +1242,6 @@ async fn grade_answer(
         return GradeResult {
             correct: false,
             feedback: "Not quite — try again.".to_string(),
-            confidence: 0.0,
         };
     }
     let prompt = format!(
@@ -1262,7 +1259,6 @@ async fn grade_answer(
         return GradeResult {
             correct: false,
             feedback: "Not quite — try again.".to_string(),
-            confidence: 0.0,
         };
     };
     let correct = parsed.get("correct").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1271,15 +1267,7 @@ async fn grade_answer(
         .and_then(|v| v.as_str())
         .unwrap_or("Not quite — try again.")
         .to_string();
-    let confidence = parsed
-        .get("confidence")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.5) as f32;
-    GradeResult {
-        correct,
-        feedback,
-        confidence,
-    }
+    GradeResult { correct, feedback }
 }
 
 // ---------------------------------------------------------------------------
@@ -1296,7 +1284,7 @@ async fn save_generated_quests(
         db.execute(
             "INSERT INTO quests (id, user_id, track, title, description, prompt, hint, level, xp_reward, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'generated')",
             libsql::params![
-                id,
+                id.clone(),
                 user_id.to_string(),
                 q.track.clone(),
                 q.title.clone(),
@@ -1315,7 +1303,7 @@ async fn save_generated_quests(
                 "INSERT INTO quest_answers (id, quest_id, answer_text) VALUES (?1, ?2, ?3)",
                 libsql::params![
                     format!("{}-{}", id, idx),
-                    id,
+                    id.clone(),
                     ans.clone(),
                 ],
             )
@@ -1367,10 +1355,8 @@ async fn load_generated_quests_for_track(
             .await
             .map_err(|e| ApiError::internal("failed to read quest answer", e))?
         {
-            if let Ok(ans) = ans_row.get::<Option<String>>(0) {
-                if let Some(a) = ans {
-                    answers.push(a);
-                }
+            if let Ok(Some(a)) = ans_row.get::<Option<String>>(0) {
+                answers.push(a);
             }
         }
 
@@ -1424,15 +1410,13 @@ pub async fn list_quests(
                 .await
                 .map_err(|e| ApiError::internal("failed to read quest completion", e))?
             {
-                if let Ok(qid) = row.get::<Option<String>>(0) {
-                    if let Some(q) = qid {
-                        completed_ids.push(q);
-                    }
+                if let Ok(Some(q)) = row.get::<Option<String>>(0) {
+                    completed_ids.push(q);
                 }
             }
 
             for gq in generated {
-                let completed = completed_ids.iter().any(|c| c == gq.id);
+                let completed = completed_ids.iter().any(|c| c == &gq.id);
                 track_dto.quests.push(QuestDto {
                     id: gq.id,
                     title: gq.title,
@@ -1499,7 +1483,7 @@ pub async fn generate_quests(
     }
 
     // Persist
-    save_generated_quests(&db, user_id, &generated).await?;
+    save_generated_quests(&db, &user_id, &generated).await?;
 
     Ok(Json(GenerateResponse { generated }))
 }
@@ -1560,10 +1544,8 @@ pub async fn complete_quest(
                 .await
                 .map_err(|e| ApiError::internal("failed to read quest answer", e))?
             {
-                if let Ok(ans) = ans_row.get::<Option<String>>(0) {
-                    if let Some(a) = ans {
-                        answers_db.push(a);
-                    }
+                if let Ok(Some(a)) = ans_row.get::<Option<String>>(0) {
+                    answers_db.push(a);
                 }
             }
 
@@ -1619,7 +1601,6 @@ pub async fn complete_quest(
         GradeResult {
             correct: true,
             feedback: "Correct!".to_string(),
-            confidence: 1.0,
         }
     } else {
         grade_answer(

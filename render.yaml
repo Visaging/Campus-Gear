@@ -17,8 +17,8 @@
 #
 # Optional variables can be added in the Render dashboard after creation:
 #   OPENROUTER_API_KEY  OpenRouter free-tier key — preferred AI provider for all
-#                       module endpoints when set (https://openrouter.ai/)
-#   OPENROUTER_MODEL    defaults to openrouter/free
+#                       module endpoints when set (https://openrouter.ai/).
+#                       Always uses the openrouter/free router (fixed in code).
 #   GEMINI_API_KEY      Gemini fallback for AI modules + PYQ OCR vision fallback
 #   GEMINI_MODEL        defaults to gemini-2.0-flash
 #   RUST_LOG            defaults to info

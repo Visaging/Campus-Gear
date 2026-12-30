@@ -996,7 +996,7 @@ pub struct TopicSummaryResponse {
 
 /// POST /pyq/ai-topic-summary — generate an AI-powered summary for a topic based on PYQ context.
 pub async fn generate_topic_summary(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<TopicSummaryRequest>,
 ) -> Result<Json<TopicSummaryResponse>, ApiError> {
     validate_body(&req)?;
@@ -1056,7 +1056,7 @@ pub struct MockQuestion {
 
 /// POST /pyq/ai-mock-paper — generate AI-powered mock PYQ questions for exam prep.
 pub async fn generate_mock_paper(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<MockPaperRequest>,
 ) -> Result<Json<MockPaperResponse>, ApiError> {
     validate_body(&req)?;

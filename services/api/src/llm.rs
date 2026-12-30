@@ -57,24 +57,6 @@ impl Gemini {
 
         serde_json::from_str::<Value>(text).ok()
     }
-
-    pub async fn generate_text(&self, prompt: &str) -> Option<String> {
-        let url = format!("{}/{}:generateContent", GEMINI_BASE_URL, self.model.trim());
-        let payload = json!({
-            "contents": [{ "parts": [{ "text": prompt }] }],
-            "generationConfig": { "temperature": 0.5 }
-        });
-
-        let resp = self.client.post(&url).header("x-goog-api-key", self.api_key.trim()).json(&payload).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body: Value = resp.json().await.ok()?;
-
-        body.pointer("/candidates/0/content/parts/0/text")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-    }
 }
 
 impl Default for Gemini {
@@ -88,10 +70,11 @@ impl Default for Gemini {
 }
 
 /// OpenRouter provider — OpenAI-compatible chat completions API.
+/// Always uses the `openrouter/free` router (free models only); the model
+/// is intentionally not configurable so no paid model can be selected.
 pub struct OpenRouter {
     client: Client,
     api_key: String,
-    model: String,
 }
 
 impl OpenRouter {
@@ -100,13 +83,12 @@ impl OpenRouter {
         if api_key.trim().is_empty() {
             return None;
         }
-        let model = std::env::var("OPENROUTER_MODEL").unwrap_or_else(|_| OPENROUTER_MODEL.to_string());
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok()?;
-        Some(Self { client, api_key, model })
+        Some(Self { client, api_key })
     }
 
     pub fn is_available(&self) -> bool {
@@ -115,7 +97,7 @@ impl OpenRouter {
 
     pub async fn generate_json(&self, prompt: &str) -> Option<Value> {
         let payload = json!({
-            "model": self.model.trim(),
+            "model": OPENROUTER_MODEL,
             "messages": [{ "role": "user", "content": prompt }],
             "temperature": 0.5,
             "response_format": { "type": "json_object" }
@@ -141,37 +123,13 @@ impl OpenRouter {
 
         serde_json::from_str::<Value>(text).ok()
     }
-
-    pub async fn generate_text(&self, prompt: &str) -> Option<String> {
-        let payload = json!({
-            "model": self.model.trim(),
-            "messages": [{ "role": "user", "content": prompt }],
-            "temperature": 0.5
-        });
-
-        let resp = self.client
-            .post(OPENROUTER_BASE_URL)
-            .header("Authorization", format!("Bearer {}", self.api_key.trim()))
-            .header("Content-Type", "application/json")
-            .json(&payload)
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body: Value = resp.json().await.ok()?;
-
-        body.pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-    }
 }
 
 /// Unified LLM entry point. Tries providers in priority order:
 /// 1. OpenRouter (if OPENROUTER_API_KEY is set)
 /// 2. Gemini (if GEMINI_API_KEY is set)
 /// 3. Disabled (no keys configured)
+#[allow(clippy::upper_case_acronyms)]
 pub enum LLM {
     OpenRouter(OpenRouter),
     Gemini(Gemini),
@@ -226,14 +184,6 @@ impl LLM {
                 None
             }
             _ => None,
-        }
-    }
-
-    pub async fn generate_text(&self, prompt: &str) -> Option<String> {
-        match self {
-            LLM::OpenRouter(o) => o.generate_text(prompt).await,
-            LLM::Gemini(g) => g.generate_text(prompt).await,
-            LLM::Disabled => None,
         }
     }
 }

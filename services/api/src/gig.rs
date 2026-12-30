@@ -479,7 +479,7 @@ pub struct GigIdeasResponse {
 
 /// POST /gig/ideas/generate — generate personalized gig ideas from user skills using AI.
 pub async fn generate_gig_ideas(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<GigIdeasRequest>,
 ) -> Result<Json<GigIdeasResponse>, ApiError> {
     validate_body(&req)?;

@@ -1091,7 +1091,7 @@ pub struct MatchExplainResponse {
 
 /// POST /opportunities/ai-match-explain — generate an AI-powered match explanation for an opportunity.
 pub async fn generate_match_explain(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<MatchExplainRequest>,
 ) -> Result<Json<MatchExplainResponse>, ApiError> {
     validate_body(&req)?;

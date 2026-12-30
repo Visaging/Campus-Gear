@@ -514,7 +514,7 @@ pub struct FixPlanResponse {
 
 /// POST /gap/fix-plan — generate an AI-powered study fix plan from weak topics.
 pub async fn generate_fix_plan(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<FixPlanRequest>,
 ) -> Result<Json<FixPlanResponse>, ApiError> {
     validate_body(&req)?;

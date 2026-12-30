@@ -475,7 +475,7 @@ pub struct AiSummaryResponse {
 
 /// POST /resume/ai-summary — generate an AI-enhanced professional summary from user details.
 pub async fn generate_ai_summary(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Json(req): Json<AiSummaryRequest>,
 ) -> Result<Json<AiSummaryResponse>, ApiError> {
     validate_body(&req)?;
@@ -491,7 +491,7 @@ pub async fn generate_ai_summary(
     let prompt = format!(
         "Write a 2-3 sentence professional resume summary for a student based on these details: \"{}\". \
          Keep it concise, ATS-friendly, and tailored for entry-level roles. \
-         Return ONLY JSON: {\"summary\": \"the summary text\"}",
+         Return ONLY JSON: {{\"summary\": \"the summary text\"}}",
         req.details.trim()
     );
 
