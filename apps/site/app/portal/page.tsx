@@ -221,7 +221,13 @@ export default function PortalPage() {
       setSyncSuccess(false);
     } catch (err) {
       setCaptcha(null);
-      setCaptchaError(messageFrom(err, "The CAPTCHA image didn't load. Try again."));
+      if (err instanceof ApiError && err.status === 500) {
+        setCaptchaError("CUIMS is busy or temporarily unavailable. Please try again in a few minutes.");
+      } else if (err instanceof ApiError && err.status === 400) {
+        setCaptchaError(messageFrom(err, "Please connect your CUIMS credentials first."));
+      } else {
+        setCaptchaError(messageFrom(err, "The CAPTCHA image didn't load. Try again."));
+      }
     } finally {
       setLoadingCaptcha(false);
     }
@@ -266,7 +272,13 @@ export default function PortalPage() {
         setSyncError(result.message?.trim() || "That code didn't match. Try again.");
       }
     } catch (err) {
-      setSyncError(messageFrom(err, "Something went wrong. Please try again."));
+      if (err instanceof ApiError && err.status === 500) {
+        setSyncError("CUIMS is busy or temporarily unavailable. Please try again in a few minutes.");
+      } else if (err instanceof ApiError && err.status === 400) {
+        setSyncError(messageFrom(err, "That code didn't match. Try again."));
+      } else {
+        setSyncError(messageFrom(err, "Something went wrong. Please try again."));
+      }
     } finally {
       setSyncing(false);
     }

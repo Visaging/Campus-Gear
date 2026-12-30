@@ -648,7 +648,7 @@ async fn resolve_opps(db: &DbPool, owner_id: &str) -> Result<Option<Value>, Stri
                 "SELECT title, description, opportunity_type, source_url, deadline, \
                         min_cgpa, eligible_branches, eligible_years \
                  FROM opportunities ORDER BY deadline ASC, rowid ASC LIMIT 8",
-                libsql::params![0i64],
+                libsql::params![],
             )
             .await
             .map_err(|e| e.to_string())?;

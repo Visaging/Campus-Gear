@@ -227,7 +227,7 @@ pub async fn play_round(
                 let mut rows = db
                     .query(
                         "SELECT p.id, p.hint, p.photo_path FROM guessr_photos p ORDER BY RANDOM() LIMIT 1",
-                        libsql::params![1i64],
+                        libsql::params![],
                     )
                     .await
                     .map_err(|e| ApiError::internal("failed to deal guessr photo", e))?;
