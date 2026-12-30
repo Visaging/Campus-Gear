@@ -1,5 +1,7 @@
 //! Multi-provider LLM abstraction.
 //! Supports Gemini (Google) and OpenRouter (free tier router).
+//! OpenRouter is the primary provider; if an OpenRouter call fails at runtime
+//! the same prompt is retried on Gemini when `GEMINI_API_KEY` is configured.
 //! Reads API keys from env; gracefully degrades when none are configured.
 
 use reqwest::Client;
@@ -125,43 +127,50 @@ impl OpenRouter {
     }
 }
 
-/// Unified LLM entry point. Tries providers in priority order:
-/// 1. OpenRouter (if OPENROUTER_API_KEY is set)
-/// 2. Gemini (if GEMINI_API_KEY is set)
-/// 3. Disabled (no keys configured)
+/// Unified LLM entry point.
+///
+/// Provider order:
+/// 1. OpenRouter (`OPENROUTER_API_KEY`) — primary
+/// 2. Gemini (`GEMINI_API_KEY`) — fallback
+///
+/// Fallback is a *runtime* fallback only: when the OpenRouter request fails
+/// (network error, non-2xx status, or unparseable JSON) the same prompt is
+/// retried on Gemini. A slow-but-successful OpenRouter response is never
+/// abandoned early — each provider keeps its own full timeout.
 #[allow(clippy::upper_case_acronyms)]
-pub enum LLM {
-    OpenRouter(OpenRouter),
-    Gemini(Gemini),
-    Disabled,
+pub struct LLM {
+    openrouter: Option<OpenRouter>,
+    gemini: Option<Gemini>,
 }
 
 impl LLM {
-    /// Select the first available provider from environment variables.
+    /// Build from environment variables. Both providers are constructed when
+    /// their keys are present so Gemini can act as a runtime fallback.
     pub fn from_env() -> Self {
-        if let Some(or) = OpenRouter::new() {
-            return LLM::OpenRouter(or);
+        Self {
+            openrouter: OpenRouter::new(),
+            gemini: Gemini::new(),
         }
-        if let Some(g) = Gemini::new() {
-            return LLM::Gemini(g);
-        }
-        LLM::Disabled
     }
 
     pub fn is_available(&self) -> bool {
-        match self {
-            LLM::OpenRouter(o) => o.is_available(),
-            LLM::Gemini(g) => g.is_available(),
-            LLM::Disabled => false,
-        }
+        self.openrouter.as_ref().is_some_and(|o| o.is_available())
+            || self.gemini.as_ref().is_some_and(|g| g.is_available())
     }
 
     pub async fn generate_json(&self, prompt: &str) -> Option<Value> {
-        match self {
-            LLM::OpenRouter(o) => o.generate_json(prompt).await,
-            LLM::Gemini(g) => g.generate_json(prompt).await,
-            LLM::Disabled => None,
+        if let Some(or) = &self.openrouter {
+            if let Some(v) = or.generate_json(prompt).await {
+                return Some(v);
+            }
+            if self.gemini.is_some() {
+                tracing::warn!("OpenRouter generation failed; retrying with Gemini fallback");
+            }
         }
+        if let Some(g) = &self.gemini {
+            return g.generate_json(prompt).await;
+        }
+        None
     }
 
     /// Generate a JSON array. Accepts a bare array or an object wrapping an
@@ -197,24 +206,46 @@ impl Default for LLM {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Serializes tests that read/write API-key env vars.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn llm_disabled_without_keys() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("GEMINI_API_KEY");
         std::env::remove_var("OPENROUTER_API_KEY");
-        assert!(matches!(LLM::from_env(), LLM::Disabled));
-        assert!(!LLM::from_env().is_available());
+        let llm = LLM::from_env();
+        assert!(!llm.is_available());
+        assert!(llm.openrouter.is_none());
+        assert!(llm.gemini.is_none());
     }
 
     #[test]
     fn gemini_without_key_is_none() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("GEMINI_API_KEY");
         assert!(Gemini::new().is_none());
     }
 
     #[test]
     fn openrouter_without_key_is_none() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("OPENROUTER_API_KEY");
         assert!(OpenRouter::new().is_none());
+    }
+
+    #[test]
+    fn llm_keeps_gemini_as_fallback_when_both_keys_set() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
+        std::env::set_var("GEMINI_API_KEY", "test-gemini-key");
+        let llm = LLM::from_env();
+        assert!(llm.is_available());
+        assert!(llm.openrouter.is_some());
+        assert!(llm.gemini.is_some());
+        std::env::remove_var("OPENROUTER_API_KEY");
+        std::env::remove_var("GEMINI_API_KEY");
     }
 }
