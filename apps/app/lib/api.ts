@@ -5,11 +5,20 @@ import { Platform } from "react-native";
 const ENV_URL = (process.env as any)?.EXPO_PUBLIC_API_URL as string | undefined;
 const ENV_SITE_URL = (process.env as any)?.EXPO_PUBLIC_SITE_URL as string | undefined;
 
-export const API_BASE =
-  ENV_URL ?? (Platform.OS === "android" ? "http://10.0.2.2:8080" : "http://localhost:8080");
+if (!ENV_URL) {
+  throw new Error(
+    "EXPO_PUBLIC_API_URL must be set (e.g. https://campusgear-api.onrender.com)",
+  );
+}
+if (!ENV_SITE_URL) {
+  throw new Error(
+    "EXPO_PUBLIC_SITE_URL must be set (e.g. https://campus-gear.pages.dev)",
+  );
+}
 
-/** Public website base URL (serves /s/{slug} share pages). */
-export const SITE_BASE = ENV_SITE_URL ?? "http://localhost:3000";
+export const API_BASE = ENV_URL;
+
+export const SITE_BASE = ENV_SITE_URL;
 
 export function shareUrl(slug: string) {
   return `${SITE_BASE}/s/${slug}`;

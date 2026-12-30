@@ -431,8 +431,8 @@ async fn cors_header_present_on_responses() {
         resp.headers()
             .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .and_then(|v| v.to_str().ok()),
-        Some("*"),
-        "CORS allow-origin header should be present"
+        Some("http://localhost:3000"),
+        "CORS allow-origin header should match the explicit allow-list entry",
     );
 }
 

@@ -1,4 +1,14 @@
-export const apiBase = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080";
+const isDev = process.env.NODE_ENV === "development";
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE ||
+  (isDev ? "http://localhost:8080" : undefined);
+if (!API_BASE) {
+  throw new Error(
+    "NEXT_PUBLIC_API_BASE must be set at build time (e.g. https://campusgear-api.onrender.com)",
+  );
+}
+
+export const apiBase = API_BASE;
 
 const TOKEN_KEY = "campusgear_token";
 

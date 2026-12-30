@@ -15,7 +15,15 @@ export interface ShareResponse {
 }
 
 function resolveApiBase(): string {
-  return process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080";
+  const isDev = process.env.NODE_ENV === "development";
+  const base =
+    process.env.NEXT_PUBLIC_API_BASE || (isDev ? "http://localhost:8080" : undefined);
+  if (!base) {
+    throw new Error(
+      "NEXT_PUBLIC_API_BASE must be set at build time (e.g. https://campusgear-api.onrender.com)",
+    );
+  }
+  return base;
 }
 
 export async function fetchShare(slug: string): Promise<ShareResponse> {

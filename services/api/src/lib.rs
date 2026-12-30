@@ -7,7 +7,7 @@
 
 use axum::{
     extract::{DefaultBodyLimit},
-    http::{Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode},
     middleware,
     response::IntoResponse,
     routing::{get, post},
@@ -15,6 +15,11 @@ use axum::{
 };
 use serde_json::json;
 use tower_http::cors::{Any, CorsLayer};
+
+/// Explicit allow-list of origins. Production Cloudflare Pages origin plus
+/// localhost for local development. No wildcard in production.
+const ALLOWED_ORIGINS: &[&str] = &
+    ["https://campus-gear.pages.dev", "http://localhost:3000"];
 
 mod auth;
 mod cal;
@@ -171,7 +176,12 @@ pub fn build_app_with_limits(
 /// `Authorization` header, not cookies, so `Any` origin is safe here).
 fn cors_layer() -> CorsLayer {
     CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(
+            ALLOWED_ORIGINS
+                .iter()
+                .map(|o| o.parse::<HeaderValue>().expect("valid origin header value"))
+                .collect::<Vec<_>>(),
+        )
         .allow_methods([
             Method::GET,
             Method::POST,
