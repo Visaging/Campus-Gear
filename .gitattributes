@@ -1,0 +1,3 @@
+# Cloudflare Pages _redirects must use LF line endings — CRLF makes the
+# status code parse as "200\r" and Cloudflare silently drops the rule.
+apps/site/public/_redirects text eol=lf

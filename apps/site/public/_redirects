@@ -1,3 +1,5 @@
 # Cloudflare Pages: runtime share links use the static /s/ shell.
 # The page reads the slug from window.location.pathname and fetches the API.
-/s/* /s/index.html 200
+# NOTE: target must be /s/ (trailing slash), NOT /s/index.html — Pages
+# 308-redirects *.html requests to their clean URL, breaking the rewrite.
+/s/* /s/ 200
