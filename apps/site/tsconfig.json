@@ -17,9 +17,6 @@
     "jsx": "preserve",
     "baseUrl": ".",
     "paths": {
-      "@/lib/db": [
-        "./lib/db.ts"
-      ],
       "@/lib/*": [
         "./lib/*"
       ],

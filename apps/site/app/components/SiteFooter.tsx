@@ -13,7 +13,7 @@ export default function SiteFooter() {
         <nav className="footer-links" aria-label="Footer">
           <Link href="/privacy">Privacy</Link>
           <Link href="/terms">Terms</Link>
-          <a href="https://github.com" target="_blank" rel="noreferrer noopener">
+          <a href="https://github.com/Visaging/Campus-Gear" target="_blank" rel="noreferrer noopener">
             GitHub
           </a>
           <a href="mailto:hello@campusgear.app">Contact</a>
