@@ -153,6 +153,37 @@ function downloadBlob(filename: string, content: string, mime: string): void {
   URL.revokeObjectURL(url);
 }
 
+/** Compute a live ATS-readiness score (0–100) from resume form fields. */
+function liveAtsScore({
+  title,
+  skills,
+  education,
+  projects,
+  experience,
+}: {
+  title: string;
+  skills: string;
+  education: string;
+  projects: string;
+  experience: string;
+}): { score: number; tips: string[] } {
+  const tips: string[] = [];
+  let score = 0;
+
+  if (title.trim()) score += 15; else tips.push("Add a resume title (e.g. target role).");
+  if (skills.split(",").filter((s) => s.trim()).length >= 3) score += 20;
+  else tips.push("List at least 3 skills separated by commas.");
+  if (education.trim()) score += 20; else tips.push("Add your education details.");
+  if (projects.trim()) score += 15; else tips.push("Add at least one project.");
+  if (experience.trim()) score += 15; else tips.push("Add experience or internships.");
+  if (skills.split(",").some((s) => s.trim().toLowerCase().includes("sql") || s.trim().toLowerCase().includes("python") || s.trim().toLowerCase().includes("react")))
+    score += 10;
+  else tips.push("Mention a core stack skill (SQL, Python, React, etc.).");
+  if (title.trim().length >= 10) score += 5; else tips.push("Make your title more specific (10+ chars).");
+
+  return { score: Math.min(100, score), tips };
+}
+
 export default function FirstResume({ token, user }: ModuleViewProps) {
   const [resumes, setResumes] = useState<ResumeSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -516,6 +547,26 @@ export default function FirstResume({ token, user }: ModuleViewProps) {
           <div aria-live="polite">
             <ErrorNote message={formError} />
           </div>
+
+          {/* Live ATS score estimator */}
+          <Panel title="Live ATS score" subtitle="Updates as you type — estimated before generation.">
+            <div className="mod-stat-grid" style={{ gap: "0.75rem" }}>
+              <div className="mod-stat">
+                <span className="mod-stat-value">{liveAtsScore({ title, skills, education, projects, experience }).score}</span>
+                <span className="mod-stat-label">ATS score</span>
+              </div>
+            </div>
+            {liveAtsScore({ title, skills, education, projects, experience }).tips.length > 0 ? (
+              <ul className="artifact-bullets" style={{ fontSize: "0.9rem" }}>
+                {liveAtsScore({ title, skills, education, projects, experience }).tips.map((tip, i) => (
+                  <li key={i}>{tip}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mod-panel-sub">Your resume looks ATS-ready — generate it to lock in the score.</p>
+            )}
+          </Panel>
+
           <div className="mod-actions">
             <button type="button" className="btn-outline" onClick={handleAutofill} disabled={!profile && !autofill}>
               Autofill from profile &amp; CUIMS

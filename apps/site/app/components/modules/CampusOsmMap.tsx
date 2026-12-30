@@ -15,6 +15,7 @@ type CampusOsmMapProps = {
   onSelectBuilding?: (building: CampusBuilding) => void;
   guessPin?: MapPin | null;
   actualPin?: MapPin | null;
+  userPin?: MapPin | null;
   onDropPin?: (pin: MapPin) => void;
   height?: number;
   label?: string;
@@ -58,12 +59,24 @@ function computeBounds(buildings: CampusBuilding[], extra: (MapPin | null | unde
   };
 }
 
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
 export default function CampusOsmMap({
   buildings,
   selectedBuildingId,
   onSelectBuilding,
   guessPin,
   actualPin,
+  userPin,
   onDropPin,
   height = 300,
   label = "Interactive campus map",
@@ -71,8 +84,8 @@ export default function CampusOsmMap({
   const boxRef = useRef<HTMLDivElement | null>(null);
 
   const bounds = useMemo(
-    () => computeBounds(buildings, [guessPin, actualPin]),
-    [buildings, guessPin, actualPin],
+    () => computeBounds(buildings, [guessPin, actualPin, userPin]),
+    [buildings, guessPin, actualPin, userPin],
   );
 
   const toPct = useCallback(
@@ -162,11 +175,12 @@ export default function CampusOsmMap({
         {buildings.map((b) => {
           const pos = toPct(b.lat, b.lng);
           const active = selectedBuildingId === b.id;
+          const distM = userPin ? Math.round(haversineMeters(userPin.lat, userPin.lng, b.lat, b.lng)) : null;
           return (
             <button
               key={b.id}
               type="button"
-              title={`${b.name} (${b.category})`}
+              title={`${b.name} (${b.category})${distM !== null ? ` — ${distM} m away` : ""}`}
               aria-label={b.name}
               onClick={(e) => {
                 if (onSelectBuilding) {
@@ -224,6 +238,26 @@ export default function CampusOsmMap({
             🎯
           </span>
         ) : null}
+
+        {userPin ? (() => {
+          const uPos = toPct(userPin.lat, userPin.lng);
+          return (
+            <span
+              aria-label="Your location"
+              style={{
+                position: "absolute",
+                left: `${uPos.x}%`,
+                top: `${uPos.y}%`,
+                transform: "translate(-50%, -100%)",
+                fontSize: 22,
+                lineHeight: 1,
+                pointerEvents: "none",
+              }}
+            >
+              📍
+            </span>
+          );
+        })() : null}
       </div>
       <p className="mod-panel-sub" style={{ margin: 0 }}>
         {onDropPin

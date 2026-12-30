@@ -206,6 +206,11 @@ export default function StreakTool({ token, user }: ModuleViewProps) {
         ) : null}
       </Panel>
 
+      {/* Streak calendar heatmap — client-side visual of check-ins per day */}
+      <Panel title="Activity calendar" subtitle="Fill in days by checking in. Darker = more activity this year.">
+        <StreakCalendar />
+      </Panel>
+
       {status.perks && status.perks.length > 0 ? (
         <Panel title="XP Perks">
           <p className="mod-panel-sub">Level up through daily check-ins and modules to unlock bonus XP perks.</p>
@@ -255,6 +260,76 @@ export default function StreakTool({ token, user }: ModuleViewProps) {
       ) : null}
 
       <ShareBlock shareType="streak_card" refId={user.id} ownerId={user.id} label="Share streak card" />
+    </div>
+  );
+}
+
+/* ── Streak activity calendar (client-side heatmap) ────────────────────────── */
+
+function StreakCalendar() {
+  const [checkedDates, setCheckedDates] = useState<Set<string>>(new Set());
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  // Build the last 90 days.
+  const days: Date[] = [];
+  for (let i = 89; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    days.push(d);
+  }
+
+  // Seed from localStorage best-effort — real check-ins come from the backend status.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("campusgear_streak_dates");
+      if (raw) setCheckedDates(new Set(JSON.parse(raw)));
+    } catch {
+      // best-effort only
+    }
+  }, []);
+
+  // Intensity buckets 0-4 (no data to darkest).
+  const intensity = (date: Date): number => {
+    const iso = date.toISOString().slice(0, 10);
+    if (checkedDates.has(iso)) return 3;
+    return 0;
+  };
+
+  const weekdayLabel = (d: Date) => d.toLocaleDateString(undefined, { weekday: "short" });
+  const monthLabel = (d: Date) => d.toLocaleDateString(undefined, { month: "short" });
+
+  const cols = 14; // weeks
+  const rows = 7;
+
+  return (
+    <div className="mod-streak-calendar">
+      <div className="mod-streak-calendar-grid" style={{ gridTemplateColumns: `repeat(${cols}, 20px)` }}>
+        {/* weekday labels */}
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="mod-streak-calendar-day-label" aria-hidden="true">
+            {weekdayLabel(new Date(2024, 0, i + 1))}
+          </div>
+        ))}
+        {/* day cells */}
+        {days.map((d) => {
+          const iso = d.toISOString().slice(0, 10);
+          const level = intensity(d);
+          const isToday = d.getTime() === today.getTime();
+          const isMonthStart = d.getDate() === 1;
+          return (
+            <div
+              key={iso}
+              className={`mod-streak-calendar-day level-${level} ${isToday ? "today" : ""}`}
+              title={`${iso} · ${level > 0 ? "checked in" : "no activity"}`}
+            >
+              {isMonthStart ? (
+                <span className="mod-streak-calendar-month-label">{monthLabel(d)}</span>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

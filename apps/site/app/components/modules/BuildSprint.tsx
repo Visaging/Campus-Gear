@@ -407,7 +407,64 @@ export default function BuildSprint({ token, user }: ModuleViewProps) {
       ) : null}
 
       {sprints.length > 0 ? (
+        <>
+          {sprints.some((s) => s.is_completed) ? (
+            <Panel title="Completed projects" subtitle="Finished sprints — share your proof card.">)
+            <ul className="mod-list">
+              {sprints.filter((s) => s.is_completed).map((sprint) => (
+                <li key={sprint.id} className="card panel-print mod-item">
+                  <div className="mod-item-head">
+                    <div>
+                      <h3 className="mod-item-title">{sprint.challenge_name}</h3>
+                      <p className="mod-panel-sub">
+                        Completed {formatDate(sprint.completed_at || sprint.created_at)} · {sprint.total_days} days
+                      </p>
+                    </div>
+                    <span className="artifact-pill artifact-pill--ok">Completed ✓</span>
+                  </div>
+                  {sprint.logs.length > 0 ? (
+                    <ul className="artifact-bullets">
+                      {sprint.logs.map((log) => (
+                        <li key={log.id}>
+                          Day {log.day}
+                          {log.note ? ` — ${log.note}` : ""}
+                          {log.project_url ? (
+                            <>
+                              {" "}
+                              <a className="artifact-link" href={log.project_url} target="_blank" rel="noopener noreferrer">
+                                View proof
+                              </a>
+                            </>
+                          ) : null}
+                          {log.proof_hash ? (
+                            <>
+                              {" "}
+                              <span className="badge" title={`Proof hash: ${log.proof_hash}`}>
+                                #{log.proof_hash.slice(0, 8)}
+                              </span>
+                            </>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <div className="mod-actions">
+                    <a
+                      className="btn-primary"
+                      href={window.location.origin + `/sprint/${sprint.id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Share project card ↗
+                    </a>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        ) : null}
         <ShareBlock shareType="sprint_card" refId={sprints[0].id} ownerId={user.id} label="Share sprint card" />
+      </>
       ) : null}
     </div>
   );

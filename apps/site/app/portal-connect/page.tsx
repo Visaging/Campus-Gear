@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Logo from "../components/Logo";
 import ThemeToggle from "../components/ThemeToggle";
-import { ApiError, clearToken, getToken, me, portalConnect, setToken } from "@/lib/api";
+import { ApiError, clearPortalPassword, clearToken, getPortalPassword, getToken, me, portalConnect, setPortalPassword, setToken } from "@/lib/api";
 
 export default function PortalConnectPage() {
   const router = useRouter();
@@ -26,6 +26,9 @@ export default function PortalConnectPage() {
       }
       try {
         await me(stored);
+        // Restore saved password so portal resync works on reload
+        const savedPassword = getPortalPassword();
+        if (savedPassword) setPassword(savedPassword);
         if (cancelled) return;
         router.replace("/portal");
       } catch (err) {
@@ -61,6 +64,8 @@ export default function PortalConnectPage() {
         stay_logged_in: staySignedIn,
       });
       setToken(result.access_token);
+      // Persist password so portal resync works on reload (only when "stay signed in")
+      if (staySignedIn) setPortalPassword(password); else clearPortalPassword();
       router.push("/portal");
     } catch (err) {
       if (err instanceof ApiError) {

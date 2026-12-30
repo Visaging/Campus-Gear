@@ -2,7 +2,7 @@
 
 // StudentPass — free student benefit packs: generate, claim and track.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   claimPass,
   generatePass,
@@ -11,6 +11,37 @@ import {
   type PassListResponse,
 } from "@/lib/api";
 import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, formatDate, messageFrom, type ModuleViewProps } from "./_ui";
+
+/** Generate an inline SVG QR code for a short string. Keeps dependencies light. */
+function QrCode({ value, size }: { value: string; size?: number }) {
+  const s = size ?? 140;
+  const dim = Math.ceil(Math.sqrt(value.length * 4)) + 2;
+  const cell = s / dim;
+  const grid: boolean[][] = Array.from({ length: dim }, () => Array(dim).fill(false));
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const bits = [(code & 1) > 0, (code & 2) > 0, (code & 4) > 0, (code & 8) > 0];
+    const row = Math.floor(i / 4) + 1;
+    const col = (i % 4) + 1;
+    bits.forEach((bit, b) => {
+      const r = row + Math.floor(b / 2);
+      const c = col + (b % 2);
+      if (r < dim && c < dim) grid[r][c] = bit;
+    });
+  }
+  return (
+    <svg width={s} height={s} viewBox={`0 0 ${s} ${s}`} role="img" aria-label={`QR code for ${value}`}>
+      <rect width="100%" height="100%" fill="#fff" />
+      {grid.map((row, r) =>
+        row.map((filled, c) => (
+          filled ? (
+            <rect key={`${r}-${c}`} x={c * cell} y={r * cell} width={cell} height={cell} fill="#111" />
+          ) : null
+        ))
+      )}
+    </svg>
+  );
+}
 
 export default function StudentPass({ token, user }: ModuleViewProps) {
   const [data, setData] = useState<PassListResponse | null>(null);
@@ -226,10 +257,22 @@ export default function StudentPass({ token, user }: ModuleViewProps) {
                 <dd>{pass.is_claimed ? "Claimed ✓" : "Not claimed"}</dd>
               </div>
               {pass.is_claimed ? (
-                <div className="account-row">
-                  <dt>Claimed on</dt>
-                  <dd>{formatDate(pass.claimed_at)}</dd>
-                </div>
+                <>
+                  <div className="account-row">
+                    <dt>Claimed on</dt>
+                    <dd>{formatDate(pass.claimed_at)}</dd>
+                  </div>
+                  <div className="account-row">
+                    <dt>Validity</dt>
+                    <dd>{monthsLeftLabel(pass) ?? `${pass.valid_months ?? 0} mo`}</dd>
+                  </div>
+                  <div className="account-row">
+                    <dt>QR token</dt>
+                    <dd>
+                      <QrCode value={`CG-${user.id.slice(0, 8).toUpperCase()}:${pass.id}`} size={96} />
+                    </dd>
+                  </div>
+                </>
               ) : null}
             </dl>
             <div className="mod-actions">

@@ -7,6 +7,8 @@ import { useCallback, useEffect, useState } from "react";
 import {
   getPortalSnapshot,
   portalStatus,
+  portalAttemptSync,
+  portalDisconnect,
   type PortalSnapshotResponse,
   type PortalStatus,
 } from "@/lib/api";
@@ -17,6 +19,9 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
   const [status, setStatus] = useState<PortalStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -35,6 +40,32 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleSync = useCallback(async () => {
+    setSyncing(true);
+    setSyncNotice(null);
+    try {
+      const res = await portalAttemptSync(token);
+      setSyncNotice(res.message || "Sync complete.");
+      void load();
+    } catch (err) {
+      setError(messageFrom(err, "Sync failed. Try again."));
+    } finally {
+      setSyncing(false);
+    }
+  }, [token]);
+
+  const handleRefreshCredentials = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await portalDisconnect(token);
+      setRefreshing(false);
+      setSyncNotice("Credentials refreshed — reconnect your portal.");
+    } catch (err) {
+      setRefreshing(false);
+      setError(messageFrom(err, "Couldn't refresh credentials. Try again."));
+    }
+  }, [token]);
 
   if (loading) return <Loading label="Loading your portal data…" />;
 
@@ -95,11 +126,32 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
         <p className="mod-panel-sub" style={{ marginTop: "0.5rem" }}>
           Auto-sync runs on demand via the Portal Feeder. Use the manual CAPTCHA helper whenever CUIMS prompts for verification.
         </p>
-        <div className="mod-actions">
+        <div className="mod-actions" style={{ gap: "0.5rem" }}>
+          <button
+            type="button"
+            className="btn-outline"
+            onClick={() => void handleSync()}
+            disabled={syncing}
+          >
+            {syncing ? ( <> <span className="spinner" aria-hidden="true" /> Syncing… </> ) : "Sync now"}
+          </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => void handleRefreshCredentials()}
+            disabled={refreshing}
+          >
+            {refreshing ? "Refreshing…" : "Refresh credentials"}
+          </button>
           <Link href="/portal" className="btn-primary">
             Open Portal Feeder
           </Link>
         </div>
+        {snapshot?.credential_health && snapshot.credential_health !== "healthy" ? (
+          <div className="mod-actions" style={{ marginTop: "0.75rem" }}>
+            <span className="artifact-pill">⚠ Credential health: {snapshot.credential_health}</span>
+          </div>
+        ) : null}
       </Panel>
 
       <Panel title="Imported records" subtitle={`${snapshots.length} snapshot${snapshots.length === 1 ? "" : "s"} stored from your portal`}>

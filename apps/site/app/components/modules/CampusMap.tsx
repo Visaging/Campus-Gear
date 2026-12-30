@@ -13,6 +13,7 @@ export default function CampusMap({ user }: ModuleViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<string>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [bookmarked, setBookmarked] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -28,6 +29,12 @@ export default function CampusMap({ user }: ModuleViewProps) {
 
   useEffect(() => {
     void load();
+    try {
+      const raw = window.localStorage.getItem("campusmap_bookmarks");
+      if (raw) setBookmarked(new Set(JSON.parse(raw)));
+    } catch {
+      // Ignore storage errors in private browsing.
+    }
   }, [load]);
 
   const categories = useMemo(() => {
@@ -44,6 +51,21 @@ export default function CampusMap({ user }: ModuleViewProps) {
     if (category === "all") return data.buildings;
     return data.buildings.filter((b) => b.category === category);
   }, [category, data]);
+
+  const toggleBookmark = useCallback((id: string) => {
+    setBookmarked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      try {
+        window.localStorage.setItem("campusmap_bookmarks", JSON.stringify([...next]));
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+      return next;
+    });
+  }, []);
+
+  const bookmarkedCount = bookmarked.size;
 
   if (loading) return <Loading label="Loading the campus map…" />;
 
@@ -93,6 +115,11 @@ export default function CampusMap({ user }: ModuleViewProps) {
             ))}
           </div>
         ) : null}
+        {bookmarkedCount > 0 ? (
+          <div className="mod-actions" style={{ marginTop: "0.5rem" }}>
+            <span className="badge artifact-pill--ok">{bookmarkedCount} bookmarked building{bookmarkedCount === 1 ? "" : "s"}</span>
+          </div>
+        ) : null}
       </Panel>
 
       {visible.length === 0 ? (
@@ -130,6 +157,14 @@ export default function CampusMap({ user }: ModuleViewProps) {
                 >
                   Highlight on map
                 </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ padding: "0.15rem 0.45rem", marginRight: "0.5rem" }}
+                  onClick={() => toggleBookmark(building.id)}
+                >
+                  {bookmarked.has(building.id) ? "Bookmarked ★" : "Bookmark ☆"}
+                </button>
                 <a
                   className="artifact-link"
                   href={`https://www.openstreetmap.org/?mlat=${building.lat}&mlon=${building.lng}#map=18/${building.lat}/${building.lng}`}
@@ -143,6 +178,49 @@ export default function CampusMap({ user }: ModuleViewProps) {
           ))}
         </ul>
       )}
+
+      {selectedId && data ? (
+        <Panel title="Building details" subtitle="Tap any building below to see its full details.">
+          <ul className="mod-list">
+          {visible.filter((b) => b.id === selectedId).map((building) => (
+            <li key={building.id} className="card panel-print mod-item">
+              <div className="mod-item-head">
+                <h3 className="mod-item-title">{building.name}</h3>
+                <span className="badge">{building.category}</span>
+              </div>
+              {building.description ? <p className="mod-item-desc">{building.description}</p> : null}
+              <dl className="account-grid">
+                <div className="account-row">
+                  <dt>Latitude</dt>
+                  <dd>{building.lat.toFixed(4)}</dd>
+                </div>
+                <div className="account-row">
+                  <dt>Longitude</dt>
+                  <dd>{building.lng.toFixed(4)}</dd>
+                </div>
+              </dl>
+              {building.tips.length > 0 ? (
+                <ul className="artifact-bullets">
+                  {building.tips.map((tip, index) => (
+                    <li key={index}>{tip}</li>
+                  ))}
+                </ul>
+              ) : null}
+              <div className="mod-actions">
+                <a
+                  className="btn-primary"
+                  href={`https://www.openstreetmap.org/?mlat=${building.lat}&mlon=${building.lng}#map=18/${building.lat}/${building.lng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open in OSM ↗
+                </a>
+              </div>
+            </li>
+          ))}
+        </ul>
+        </Panel>
+      ) : null}
 
       <ShareBlock shareType="campus_map" refId={user.id} ownerId={user.id} label="Share campus map" />
     </div>

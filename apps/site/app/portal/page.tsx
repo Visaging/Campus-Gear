@@ -7,7 +7,9 @@ import ThemeToggle from "../components/ThemeToggle";
 import { MODULES, moduleHref } from "@/lib/modules";
 import {
   ApiError,
+  clearPortalPassword,
   clearToken,
+  getPortalPassword,
   getPortalSnapshot,
   getToken,
   me,
@@ -15,6 +17,7 @@ import {
   portalConnect,
   portalDisconnect,
   portalSyncCaptcha,
+  setPortalPassword,
   setToken,
   type CaptchaImage,
   type PortalAccount,
@@ -119,6 +122,9 @@ export default function PortalPage() {
         const profile = await me(stored);
         if (cancelled) return;
         setTokenState(stored);
+        // Restore saved password (only set when "stay signed in" was checked)
+        const savedPassword = getPortalPassword();
+        if (savedPassword) setPassword(savedPassword);
         setUser(profile);
         setPhase("open");
         void refreshAccount(stored);
@@ -172,6 +178,8 @@ export default function PortalPage() {
       });
       setToken(result.access_token);
       setTokenState(result.access_token);
+      // Persist password so resync works on reload (only when "stay signed in")
+      if (staySignedIn) setPortalPassword(password); else clearPortalPassword();
       setUser({ id: "", portal_user_id: trimmed });
       setAccount({
         portal_name: "CUIMS",
@@ -271,8 +279,7 @@ export default function PortalPage() {
     } catch {
       // Clear the local session even if the server call fails.
     } finally {
-      clearToken();
-      setTokenState(null);
+      clearToken();      clearPortalPassword();      setTokenState(null);
       setUser(null);
       setAccount(null);
       setUserId("");

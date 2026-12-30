@@ -14,6 +14,9 @@
   --border: #2a3160;
   --ink: #05060f;
   --success: #0fd6b2;
+  --success-bg: #e6fbf3;
+  --danger: #ff453a;
+  --danger-bg: #fdecea;
   --warning: #ffd84d;
   --error: #ff453a;
   --highlight: #ffd84d;
@@ -1880,6 +1883,18 @@ textarea.input {
   border-color: var(--success);
 }
 
+.artifact-pill--urgent {
+  background: var(--danger-bg, #fdecea);
+  color: var(--danger, #c0392b);
+  border-color: var(--danger, #c0392b);
+  animation: pulse-urgent 2s infinite;
+}
+
+@keyframes pulse-urgent {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
 .artifact-list {
   display: flex;
   flex-direction: column;
@@ -2697,6 +2712,21 @@ textarea.input {
 
 .mod-toolkit-sub {
   font-size: 0.85rem;
+}
+
+/* ── ToastTech pace meter ───────────────────────────────────────────────── */
+
+.pace-meter-wrap {
+  margin-top: var(--space-md);
+  padding: var(--space-md);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.pace-meter {
+  max-width: 220px;
+  margin: 0 auto 0.5rem;
 }
 
 /* ── Reduced motion ─────────────────────────────────────────────────────── */

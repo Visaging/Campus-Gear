@@ -1,7 +1,7 @@
 const isDev = process.env.NODE_ENV === "development";
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE ||
-  (isDev ? "http://localhost:8080" : undefined);
+  (isDev ? "https://campusgear-api.onrender.com" : undefined);
 if (!API_BASE) {
   throw new Error(
     "NEXT_PUBLIC_API_BASE must be set at build time (e.g. https://campusgear-api.onrender.com)",
@@ -102,6 +102,37 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
     this.status = status;
+  }
+}
+
+// ── Portal credential storage (password only when "stay signed in") ──────
+
+const PORTAL_PASSWORD_KEY = "campusgear_portal_password";
+
+export function getPortalPassword(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(PORTAL_PASSWORD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setPortalPassword(password: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PORTAL_PASSWORD_KEY, password);
+  } catch {
+    // Storage unavailable — session stays in memory only.
+  }
+}
+
+export function clearPortalPassword(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(PORTAL_PASSWORD_KEY);
+  } catch {
+    // Nothing to clear.
   }
 }
 

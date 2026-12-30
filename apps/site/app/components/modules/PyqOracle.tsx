@@ -1,8 +1,34 @@
 "use client";
 
-// PYQ Oracle — add past exam papers and see topic likelihood from repeats + recency.
+// PYQ Oracle — add past exam papers, bookmark must-know questions,
+// and see topic likelihood from repeats + recency.
 
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+
+const BOOKMARKS_KEY = "campusgear_pyq_bookmarks";
+
+function bookmarksForCourse(courseId: string): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = localStorage.getItem(BOOKMARKS_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    return new Set(all[courseId] ?? []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveBookmarks(courseId: string, ids: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = localStorage.getItem(BOOKMARKS_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    all[courseId] = [...ids];
+    localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(all));
+  } catch {
+    // best-effort only
+  }
+}
 import {
   getPyqCourse,
   listPyqCourses,
@@ -40,6 +66,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [detail, setDetail] = useState<PyqCourseDetail | null>(null);
+  const [bookmarked, setBookmarked] = useState<Set<string>>(new Set());
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
@@ -81,6 +108,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
     async (courseId: string) => {
       setDetailLoading(true);
       setDetailError(null);
+      setBookmarked(bookmarksForCourse(courseId));
       try {
         setDetail(await getPyqCourse(token, courseId));
       } catch (err) {
@@ -90,6 +118,18 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
       }
     },
     [token],
+  );
+
+  const toggleBookmark = useCallback(
+    (questionId: string) => {
+      if (!detail) return;
+      const next = new Set(bookmarked);
+      if (next.has(questionId)) next.delete(questionId);
+      else next.add(questionId);
+      setBookmarked(next);
+      saveBookmarks(detail.course.id, next);
+    },
+    [bookmarked, detail],
   );
 
   const resetForm = useCallback(() => {
@@ -395,7 +435,18 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
             <ol className="mod-list mod-numbered">
               {shownQuestions.map((question) => (
                 <li key={question.id} className="card panel-print mod-item">
-                  <p className="mod-item-text">{question.question_text}</p>
+                  <div className="mod-item-head">
+                    <p className="mod-item-text">{question.question_text}</p>
+                    <button
+                      type="button"
+                      className={`btn-ghost bookmark-btn ${bookmarked.has(question.id) ? "bookmark-on" : ""}`}
+                      aria-label={bookmarked.has(question.id) ? "Remove bookmark" : "Bookmark question"}
+                      onClick={() => toggleBookmark(question.id)}
+                      aria-pressed={bookmarked.has(question.id)}
+                    >
+                      ★
+                    </button>
+                  </div>
                   <p className="mod-panel-sub">
                     {question.year_seen} · {question.marks} marks · {question.topic_name}
                   </p>
@@ -405,6 +456,28 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
           )}
           {remaining > 0 ? <p className="muted">…and {remaining} more</p> : null}
         </Panel>
+
+        {/* Likely-to-appear questions: topics with likelihood >= 60 */}
+        {detail.topics.length > 0 ? (
+          <Panel title="Likely to appear" subtitle="Topics with PYQ likelihood above 60% — prioritize these.">
+            <ul className="mod-list">
+              {detail.topics
+                .filter((t) => t.likelihood >= 60)
+                .sort((a, b) => b.likelihood - a.likelihood)
+                .map((topic) => (
+                  <li key={topic.topic_name} className="card panel-print mod-item">
+                    <div className="mod-item-head">
+                      <h3 className="mod-item-title">{topic.topic_name}</h3>
+                      <span className="badge">{Math.round(topic.likelihood)}% likely</span>
+                    </div>
+                    <p className="mod-panel-sub">
+                      {topic.question_count} Qs · {topic.total_marks} marks · {topic.syllabus_covered ? "In syllabus" : "Extra topic"}
+                    </p>
+                  </li>
+                ))}
+            </ul>
+          </Panel>
+        ) : null}
 
         <ShareBlock shareType="mock_paper" refId={shareRef} ownerId={user.id} label="Share mock paper" />
       </div>

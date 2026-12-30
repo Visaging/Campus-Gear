@@ -31,6 +31,8 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
   const [roundError, setRoundError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
+  const [roundHistory, setRoundHistory] = useState<GuessrResult[]>([]);
+  const [streakDays, setStreakDays] = useState<number>(0);
 
   const loadLeaderboard = useCallback(async () => {
     try {
@@ -101,6 +103,17 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
           setResult(res.result);
           setNotice(`Guessed ${label} — ${res.result.score} / 1000.`);
           void loadLeaderboard();
+          setRoundHistory((prev) => [res.result!, ...prev]);
+          try {
+            const lastPlayed = window.localStorage.getItem("guessr_last_played");
+            const today = new Date().toDateString();
+            const yesterday = new Date(Date.now() - 86400000).toDateString();
+            const nextStreak = lastPlayed === yesterday ? streakDays + 1 : lastPlayed === today ? streakDays : 1;
+            setStreakDays(nextStreak);
+            window.localStorage.setItem("guessr_last_played", today);
+          } catch {
+            // Ignore storage errors in private browsing.
+          }
         } else {
           setRoundError("That round came back empty — try again.");
         }
@@ -293,6 +306,36 @@ export default function CampusGuessr({ token, user }: ModuleViewProps) {
               <span className="mod-stat-label">Rank</span>
             </div>
           </div>
+        </Panel>
+      ) : null}
+
+      <Panel title="Streak">
+        <div className="mod-stat-grid">
+          <div className="mod-stat">
+            <span className="mod-stat-value">{streakDays}</span>
+            <span className="mod-stat-label">day streak 🔥</span>
+          </div>
+        </div>
+        <p className="mod-panel-sub">Play a round every day to keep your streak alive.</p>
+      </Panel>
+
+      {roundHistory.length > 0 ? (
+        <Panel title="Round history">
+          <ul className="mod-list">
+            {roundHistory.slice(0, 5).map((r) => (
+              <li key={r.photo_id} className="card panel-print mod-item">
+                <div className="mod-item-head">
+                  <div>
+                    <h3 className="mod-item-title">{r.score} / 1000</h3>
+                    <p className="mod-panel-sub">{r.message}</p>
+                  </div>
+                  <span className={`artifact-pill${r.score >= 800 ? " artifact-pill--ok" : ""}`}>
+                    {Math.round(r.distance_meters)} m off
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
         </Panel>
       ) : null}
 

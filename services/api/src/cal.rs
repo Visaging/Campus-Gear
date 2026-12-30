@@ -58,7 +58,7 @@ pub async fn list_events(State(db): State<DbPool>) -> Result<Json<EventListRespo
             "SELECT id, club_name, title, description, starts_at, ends_at, location, is_public \
              FROM cal_events WHERE is_public = 1 \
              ORDER BY starts_at ASC, rowid ASC LIMIT 100",
-            libsql::params![1i64],
+            libsql::params![],
         )
         .await
         .map_err(|e| ApiError::internal("failed to load calendar events", e))?;
@@ -154,7 +154,7 @@ pub async fn export_ics(State(db): State<DbPool>) -> Result<(axum::http::HeaderM
         .query(
             "SELECT id, club_name, title, description, starts_at, ends_at, location \
              FROM cal_events WHERE is_public = 1 ORDER BY starts_at ASC LIMIT 100",
-            libsql::params![1i64],
+            libsql::params![],
         )
         .await
         .map_err(|e| ApiError::internal("failed to export calendar events", e))?;

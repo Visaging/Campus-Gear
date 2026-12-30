@@ -126,13 +126,17 @@ export function ShareBlock({
 
   const link = slug ? shareLink(slug) : null;
 
+  const [copyError, setCopyError] = useState<string | null>(null);
+
   const handleCopy = useCallback(async () => {
     if (!link) return;
+    setCopyError(null);
     try {
       await navigator.clipboard.writeText(link);
       setCopied(true);
     } catch {
       setCopied(false);
+      setCopyError("Couldn't copy to clipboard. Try copying manually.");
     }
   }, [link]);
 

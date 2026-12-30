@@ -2,7 +2,7 @@
 
 // CampusCal — club fests, workshops and deadlines on one shared calendar.
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { createCalEvent, getCalEvents, getCalExportUrl, type CalEvent } from "@/lib/api";
 import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, formatWhen, messageFrom, type ModuleViewProps } from "./_ui";
 
@@ -58,7 +58,7 @@ export default function CampusCal({ token, user }: ModuleViewProps) {
     });
   }, []);
 
-  const clashIds = (() => {
+  const clashIds = useMemo(() => {
     const ids = new Set<string>();
     const windows = events.map((ev) => {
       const s = new Date(ev.starts_at).getTime();
@@ -75,7 +75,7 @@ export default function CampusCal({ token, user }: ModuleViewProps) {
       }
     }
     return ids;
-  })();
+  }, [events]);
 
   const load = useCallback(async () => {
     setLoading(true);

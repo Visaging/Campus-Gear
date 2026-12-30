@@ -75,9 +75,9 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
     const p = data.profile;
     setForm({
       branch: p.branch ?? "",
-      year: p.year ? String(p.year) : "",
-      semester: p.semester ? String(p.semester) : "",
-      cgpa: p.cgpa ? String(p.cgpa) : "",
+      year: p.year == null ? "" : String(p.year),
+      semester: p.semester == null ? "" : String(p.semester),
+      cgpa: p.cgpa == null ? "" : String(p.cgpa),
     });
     setProfileError(null);
     setEditing(true);
@@ -152,7 +152,7 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
   }
 
   const { profile, opportunities } = data;
-  const profileIncomplete = !profile.branch || !profile.year || !profile.semester || profile.cgpa <= 0;
+  const profileIncomplete = !profile.branch || profile.year == null || profile.semester == null || profile.cgpa == null;
   const savedCount = opportunities.filter((opp) => opp.saved).length;
   const visible = savedOnly ? opportunities.filter((opp) => opp.saved) : opportunities;
 
@@ -356,6 +356,11 @@ export default function OpportunityRadar({ token, user }: ModuleViewProps) {
                   <span className={`artifact-pill ${opp.eligible ? "artifact-pill--ok" : ""}`}>
                     {opp.eligible ? "Eligible ✓" : "Not eligible"}
                   </span>
+                  {opp.days_left > 0 && opp.days_left <= 7 ? (
+                    <span className="artifact-pill artifact-pill--urgent">Closes in {opp.days_left}d</span>
+                  ) : opp.days_left === 0 ? (
+                    <span className="artifact-pill artifact-pill--urgent">Closes today</span>
+                  ) : null}
                 </div>
 
                 <p className="mod-item-desc">{opp.description}</p>

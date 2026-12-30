@@ -408,6 +408,12 @@ export default function GapMap({ token, user }: ModuleViewProps) {
                       {Math.round(topic.marks_pct)}% scored · weightage {Math.round(topic.weightage_score)} · {topic.pyq_count} PYQ
                       {topic.pyq_count === 1 ? "" : "s"}
                     </p>
+                    <div className="artifact-progress" role="progressbar" aria-label={`${topic.topic_name} coverage`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(topic.marks_pct)}>
+                      <span className="artifact-progress-fill" style={{ width: `${Math.round(topic.marks_pct)}%` }} />
+                    </div>
+                    <p className="mod-panel-sub" style={{ fontSize: "0.8rem" }}>
+                      📖 {topic.topic_name} revision resources · PYQs for this topic: {topic.pyq_count}
+                    </p>
                   </li>
                 ))}
               </ul>

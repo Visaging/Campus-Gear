@@ -11,6 +11,22 @@ import {
 } from "@/lib/api";
 import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, formatDate, messageFrom, type ModuleViewProps } from "./_ui";
 
+/** Download filler-word breakdown as a plain-text file. */
+function exportFillerBreakdown(breakdown: Record<string, number>): void {
+  const lines = Object.entries(breakdown)
+    .sort((a, b) => b[1] - a[1])
+    .map(([word, count]) => `${word} × ${count}`);
+  const blob = new Blob([`Filler word breakdown\n===================\n${lines.join("\n")}\n`], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "toast-filler-breakdown.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 const TOPIC_PROMPTS = [
   "Pitch your semester project in 60 seconds like a hackathon demo.",
   "Explain recursion vs iteration to a first-year student.",
@@ -217,6 +233,11 @@ export default function ToastTech({ token, user }: ModuleViewProps) {
                   </span>
                 ))}
               </div>
+              <div className="mod-actions" style={{ marginTop: "0.5rem" }}>
+                <button type="button" className="btn-outline" onClick={() => exportFillerBreakdown(result.filler_breakdown)}>
+                  Export filler breakdown (.txt)
+                </button>
+              </div>
             </>
           ) : null}
 
@@ -229,6 +250,38 @@ export default function ToastTech({ token, user }: ModuleViewProps) {
                 ))}
               </ul>
             </>
+          ) : null}
+
+          {/* Pace meter gauge */}
+          {typeof result.wpm === "number" ? (
+            <div className="pace-meter-wrap" style={{ marginTop: "0.75rem" }}>
+              <h3 className="mod-subhead">Pace meter</h3>
+              <div className="pace-meter">
+                <svg viewBox="0 0 200 140" width="200" height="140" role="img" aria-label="Speaking pace gauge">
+                  <defs>
+                    <linearGradient id="paceGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#c0392b" />
+                      <stop offset="50%" stopColor="#ffd84d" />
+                      <stop offset="100%" stopColor="#0fd6b2" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M 20,120 A 100,100 0 0,1 180,120" fill="none" stroke="#ddd" strokeWidth="12" />
+                  <path d="M 20,120 A 100,100 0 0,1 180,120" fill="none" stroke="url(#paceGrad)" strokeWidth="12" strokeDasharray="628" strokeDashoffset={628 * Math.min(1, Math.max(0, (result.wpm ?? 0) / 160))} />
+                  <text x="100" y="100" textAnchor="middle" fontSize="16" fill="#05060f">{Math.round(result.wpm)} WPM</text>
+                  <text x="100" y="125" textAnchor="middle" fontSize="12" fill="#666">Too slow · Target · Too fast</text>
+                  <text x="40" y="138" fontSize="11" fill="#666">60</text>
+                  <text x="100" y="138" fontSize="11" fill="#666" textAnchor="middle">110</text>
+                  <text x="160" y="138" fontSize="11" fill="#666">160</text>
+                </svg>
+                <p className="mod-panel-sub" style={{ marginTop: "0.25rem" }}>
+                  {result.wpm < 80
+                    ? "A bit slow — try speaking with more energy."
+                    : result.wpm > 140
+                      ? "A bit fast — slow down for clarity."
+                      : "Great pace for public speaking."}
+                </p>
+              </div>
+            </div>
           ) : null}
 
           <SuccessNote message="Speech saved to your history." />
