@@ -1,7 +1,9 @@
 //! Multi-provider LLM abstraction.
-//! Supports Gemini (Google) and OpenRouter (free tier router).
-//! OpenRouter is the primary provider; if an OpenRouter call fails at runtime
-//! the same prompt is retried on Gemini when `GEMINI_API_KEY` is configured.
+//! Supports Gemini (Google) and OpenRouter (free models only).
+//! OpenRouter is the primary provider and uses a server-side model fallback
+//! chain: `particle-ai/particle-1:free` → `openrouter/free`. If the whole
+//! OpenRouter call fails at runtime the same prompt is retried on Gemini when
+//! `GEMINI_API_KEY` is configured.
 //! Reads API keys from env; gracefully degrades when none are configured.
 
 use reqwest::Client;
@@ -10,7 +12,15 @@ use serde_json::{json, Value};
 const GEMINI_MODEL: &str = "gemini-2.0-flash";
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const OPENROUTER_MODEL: &str = "openrouter/free";
+/// OpenRouter model fallback chain (free variants only — requests never bill
+/// credits). OpenRouter tries each model in order and moves to the next when
+/// one fails (rate limit, upstream error, downtime); the response's `model`
+/// field reports which model actually answered.
+const OPENROUTER_MODELS: [&str; 2] = ["particle-ai/particle-1:free", "openrouter/free"];
+/// Client timeout for the whole OpenRouter call. One HTTP request can span two
+/// model attempts server-side (particle-1 then openrouter/free), so this is
+/// larger than a single-model timeout.
+const OPENROUTER_TIMEOUT_SECS: u64 = 30;
 const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
 /// Gemini provider — original implementation, unchanged interface.
@@ -71,9 +81,21 @@ impl Default for Gemini {
     }
 }
 
+/// Request body for the OpenRouter chat completions call. Uses the `models`
+/// fallback array (priority order) instead of a single `model` field, so
+/// OpenRouter itself moves to the next model when one fails.
+fn openrouter_payload(prompt: &str) -> Value {
+    json!({
+        "models": OPENROUTER_MODELS,
+        "messages": [{ "role": "user", "content": prompt }],
+        "temperature": 0.5,
+        "response_format": { "type": "json_object" }
+    })
+}
+
 /// OpenRouter provider — OpenAI-compatible chat completions API.
-/// Always uses the `openrouter/free` router (free models only); the model
-/// is intentionally not configurable so no paid model can be selected.
+/// Uses the free-model fallback chain in `OPENROUTER_MODELS`; only `:free`
+/// variants are ever listed, so no paid model can be selected.
 pub struct OpenRouter {
     client: Client,
     api_key: String,
@@ -86,7 +108,7 @@ impl OpenRouter {
             return None;
         }
         let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(OPENROUTER_TIMEOUT_SECS))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok()?;
@@ -98,12 +120,7 @@ impl OpenRouter {
     }
 
     pub async fn generate_json(&self, prompt: &str) -> Option<Value> {
-        let payload = json!({
-            "model": OPENROUTER_MODEL,
-            "messages": [{ "role": "user", "content": prompt }],
-            "temperature": 0.5,
-            "response_format": { "type": "json_object" }
-        });
+        let payload = openrouter_payload(prompt);
 
         let resp = self.client
             .post(OPENROUTER_BASE_URL)
@@ -118,6 +135,10 @@ impl OpenRouter {
         }
         let body: Value = resp.json().await.ok()?;
 
+        if let Some(model) = body.get("model").and_then(|v| v.as_str()) {
+            tracing::info!(model, "OpenRouter response served");
+        }
+
         let text = body
             .pointer("/choices/0/message/content")
             .and_then(|v| v.as_str())
@@ -130,7 +151,8 @@ impl OpenRouter {
 /// Unified LLM entry point.
 ///
 /// Provider order:
-/// 1. OpenRouter (`OPENROUTER_API_KEY`) — primary
+/// 1. OpenRouter (`OPENROUTER_API_KEY`) — primary; server-side model fallback
+///    chain: `particle-ai/particle-1:free` → `openrouter/free`
 /// 2. Gemini (`GEMINI_API_KEY`) — fallback
 ///
 /// Fallback is a *runtime* fallback only: when the OpenRouter request fails
@@ -247,5 +269,20 @@ mod tests {
         assert!(llm.gemini.is_some());
         std::env::remove_var("OPENROUTER_API_KEY");
         std::env::remove_var("GEMINI_API_KEY");
+    }
+
+    #[test]
+    fn openrouter_payload_uses_free_model_fallback_chain() {
+        let payload = openrouter_payload("hello");
+        let models: Vec<&str> = payload["models"]
+            .as_array()
+            .expect("models array")
+            .iter()
+            .map(|v| v.as_str().expect("model string"))
+            .collect();
+        assert_eq!(models, vec!["particle-ai/particle-1:free", "openrouter/free"]);
+        assert!(models.iter().all(|m| m.ends_with(":free") || *m == "openrouter/free"));
+        assert!(payload.get("model").is_none(), "must use models array, not single model");
+        assert_eq!(payload["response_format"]["type"], "json_object");
     }
 }

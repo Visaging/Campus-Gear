@@ -68,7 +68,8 @@ back to ephemeral local SQLite and losing data on restart.
    - `JWT_SECRET` = first generated value
    - `PORTAL_CRED_KEY` = second generated value
 4. Optional dashboard env vars after creation: `OPENROUTER_API_KEY` (free-tier AI
-   provider, preferred when set; model is fixed to `openrouter/free`),
+   provider, preferred when set; model chain fixed in code: `particle-ai/particle-1:free`
+   → `openrouter/free`),
    `GEMINI_API_KEY` (Gemini fallback + PYQ OCR vision fallback), `GEMINI_MODEL`
    (defaults to `gemini-2.0-flash`).
 5. Deploy and wait for the Docker build (the Rust release build can take a while on the
