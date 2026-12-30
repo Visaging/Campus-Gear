@@ -6,9 +6,11 @@
 
 use axum::{extract::State, http::HeaderMap, Json};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::llm::LLM;
 use crate::auth::user_id_from_headers;
 use crate::db::DbPool;
 use crate::share::{validate_body, ApiError};
@@ -768,4 +770,97 @@ pub async fn log_day(
         feedback,
         proof_hash,
     }))
+}
+
+#[derive(Deserialize, Validate)]
+pub struct SprintChallengeRequest {
+    #[validate(length(min = 1, max = 2000, message = "skills are required"))]
+    pub skills: String,
+    #[validate(range(min = 1, max = 20, message = "count must be 1-20"))]
+    pub count: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct SprintChallengeResponse {
+    pub challenges: Vec<AiSprintChallenge>,
+}
+
+#[derive(Serialize)]
+pub struct AiSprintChallenge {
+    pub name: String,
+    pub description: String,
+    pub total_days: i64,
+    pub level: String,
+    pub category: String,
+    pub skills: Vec<String>,
+}
+
+/// POST /sprint/ai-challenges — generate AI-powered sprint challenges tailored to user skills.
+pub async fn generate_ai_challenges(
+    headers: HeaderMap,
+    Json(req): Json<SprintChallengeRequest>,
+) -> Result<Json<SprintChallengeResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let count = req.count.unwrap_or(5).clamp(1, 20);
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(SprintChallengeResponse {
+            challenges: vec![AiSprintChallenge {
+                name: "AI unavailable".to_string(),
+                description: "Set OPENROUTER_API_KEY or GEMINI_API_KEY to get AI-generated sprint challenges.".to_string(),
+                total_days: 0,
+                level: "beginner".to_string(),
+                category: "General".to_string(),
+                skills: vec![],
+            }],
+        }));
+    }
+
+    let prompt = format!(
+        "Generate {} personalized coding/build sprint challenges for a student with skills: {}. \
+         Each challenge should have: name, description, total_days (7-30), level (beginner/intermediate/experienced/hacker), \
+         category (Web/Mobile/Programming/Career/Tools/Data/AI), and skills array. \
+         Return ONLY JSON: {{\"challenges\": [{{\"name\": \"...\", \"description\": \"...\", \"total_days\": 7, \"level\": \"...\", \"category\": \"...\", \"skills\": [\"...\", \"...\"]}}]}}",
+        count,
+        req.skills.trim()
+    );
+
+    let Some(Value::Object(obj)) = llm.generate_json(&prompt).await else {
+        return Ok(Json(SprintChallengeResponse {
+            challenges: vec![],
+        }));
+    };
+
+    let challenges_arr = obj.get("challenges")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let challenges: Vec<AiSprintChallenge> = challenges_arr
+        .into_iter()
+        .filter_map(|ch| {
+            let name = ch.get("name")?.as_str()?.to_string();
+            let description = ch.get("description")?.as_str()?.to_string();
+            let total_days = ch.get("total_days")?.as_i64()?.clamp(1, 30);
+            let level = ch.get("level")?.as_str()?.to_string();
+            let category = ch.get("category")?.as_str()?.to_string();
+            let skills: Vec<String> = ch.get("skills")?
+                .as_array()?
+                .iter()
+                .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                .collect();
+            Some(AiSprintChallenge {
+                name,
+                description,
+                total_days,
+                level,
+                category,
+                skills,
+            })
+        })
+        .collect();
+
+    Ok(Json(SprintChallengeResponse { challenges }))
 }

@@ -29,6 +29,7 @@ pub mod db;
 mod gap;
 mod gig;
 mod guessr;
+mod llm;
 mod opportunities;
 mod pass;
 pub mod portal;
@@ -94,10 +95,13 @@ pub fn build_app_with_limits(
         .route("/pyq/syllabus", post(pyq::upload_syllabus))
         .route("/pyq/topics/{course_id}", get(pyq::topics_likelihood))
         .route("/pyq/{course_id}", get(pyq::course_detail))
+        .route("/pyq/ai-topic-summary", post(pyq::generate_topic_summary))
+        .route("/pyq/ai-mock-paper", post(pyq::generate_mock_paper))
         // Phase G — GapMap
         .route("/gap/marks", post(gap::submit_marks))
         .route("/gap/from-portal", post(gap::from_portal))
         .route("/gap/report", get(gap::latest_report))
+        .route("/gap/fix-plan", post(gap::generate_fix_plan))
         // Phase G — Streak
         .route("/streak", get(streak::get_streak))
         .route("/streak/checkin", post(streak::checkin_handler))
@@ -114,10 +118,12 @@ pub fn build_app_with_limits(
         .route("/profile", get(profile::get_profile).post(profile::update_profile))
         // Phase G — ShellQuest
         .route("/quests", get(quest::list_quests))
+        .route("/quests/generate", post(quest::generate_quests))
         .route("/quest/complete", post(quest::complete_quest))
         // Phase G — Opportunity Radar
         .route("/opportunities", get(opportunities::list))
         .route("/opportunities/apply", post(opportunities::apply))
+        .route("/opportunities/ai-match-explain", post(opportunities::generate_match_explain))
         // Phase G — StudentPass
         .route("/pass", get(pass::list))
         .route("/pass/generate", post(pass::generate))
@@ -127,15 +133,18 @@ pub fn build_app_with_limits(
         .route("/resume/autofill", get(resume::autofill))
         .route("/resume/generate", post(resume::generate))
         .route("/resume/{id}", get(resume::detail))
+        .route("/resume/ai-summary", post(resume::generate_ai_summary))
         // Phase G — GigStart
         .route("/gigs", get(gig::list))
         .route("/gig/profile", post(gig::create_profile))
         .route("/gig/estimate", post(gig::estimate))
         .route("/gig/bookmark", post(gig::toggle_bookmark))
+        .route("/gig/ideas/generate", post(gig::generate_gig_ideas))
         // Phase G — BuildSprint
         .route("/sprints", get(sprint::list))
         .route("/sprint/join", post(sprint::join))
         .route("/sprint/day", post(sprint::log_day))
+        .route("/sprint/ai-challenges", post(sprint::generate_ai_challenges))
         // Phase G — CampusMap
         .route("/campus/buildings", get(campusmap::buildings))
         // Phase G — Campus Guessr

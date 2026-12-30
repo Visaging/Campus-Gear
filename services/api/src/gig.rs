@@ -8,6 +8,7 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+use crate::llm::LLM;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
@@ -461,6 +462,69 @@ pub struct BookmarkRequest {
 pub struct BookmarkResponse {
     pub profile_id: String,
     pub is_bookmarked: bool,
+}
+
+#[derive(Deserialize, Validate)]
+pub struct GigIdeasRequest {
+    #[validate(length(min = 1, max = 200, message = "skills are required"))]
+    pub skills: String,
+    #[validate(range(min = 1, max = 10, message = "count must be 1-10"))]
+    pub count: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct GigIdeasResponse {
+    pub ideas: Vec<GigIdeaDto>,
+}
+
+/// POST /gig/ideas/generate — generate personalized gig ideas from user skills using AI.
+pub async fn generate_gig_ideas(
+    headers: HeaderMap,
+    Json(req): Json<GigIdeasRequest>,
+) -> Result<Json<GigIdeasResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let count = req.count.unwrap_or(5).clamp(1, 10);
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(GigIdeasResponse { ideas: Vec::new() }));
+    }
+
+    let prompt = format!(
+        "Generate {} micro-gig ideas for a college student with these skills: \"{}\". \
+         Return ONLY a JSON array of objects with keys: \
+         \"title\" (short, max 40 chars), \
+         \"category\" (one of: Writing, Tutoring, Design, Development, Data, Video, Photography), \
+         \"price_range\" (student-market INR range like \"₹150–300 per review\"), \
+         \"first_steps\" (array of 4 short actionable steps), \
+         \"platforms\" (array of 3 platforms where to find clients). \
+         Keep ideas practical, campus-friendly, and quick to start.",
+        count, req.skills.trim()
+    );
+
+    let Some(arr) = llm.generate_json_array(&prompt).await else {
+        return Ok(Json(GigIdeasResponse { ideas: Vec::new() }));
+    };
+
+    let mut ideas = Vec::new();
+    for v in arr.into_iter().take(count) {
+        ideas.push(GigIdeaDto {
+            title: v.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled Idea").to_string(),
+            category: v.get("category").and_then(|v| v.as_str()).unwrap_or("Development").to_string(),
+            price_range: v.get("price_range").and_then(|v| v.as_str()).unwrap_or("₹500–1500").to_string(),
+            first_steps: v.get("first_steps")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default(),
+            platforms: v.get("platforms")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default(),
+        });
+    }
+
+    Ok(Json(GigIdeasResponse { ideas }))
 }
 
 /// POST /gig/bookmark — toggle bookmark flag on a user's gig profile.

@@ -15,9 +15,11 @@ use axum::{
 };
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::llm::LLM;
 use crate::auth::user_id_from_headers;
 use crate::db::DbPool;
 use crate::share::{validate_body, ApiError};
@@ -977,4 +979,138 @@ pub async fn upload_syllabus_file(
             .collect(),
     };
     upload_syllabus(State(db), headers, Json(forward)).await
+}
+
+#[derive(Deserialize, Validate)]
+pub struct TopicSummaryRequest {
+    #[validate(length(min = 1, max = 2000, message = "topic name is required"))]
+    pub topic_name: String,
+    #[validate(length(min = 1, max = 5000, message = "context is required"))]
+    pub context: String,
+}
+
+#[derive(Serialize)]
+pub struct TopicSummaryResponse {
+    pub summary: String,
+}
+
+/// POST /pyq/ai-topic-summary — generate an AI-powered summary for a topic based on PYQ context.
+pub async fn generate_topic_summary(
+    headers: HeaderMap,
+    Json(req): Json<TopicSummaryRequest>,
+) -> Result<Json<TopicSummaryResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(TopicSummaryResponse {
+            summary: "AI unavailable — set OPENROUTER_API_KEY or GEMINI_API_KEY to get AI topic summaries.".to_string(),
+        }));
+    }
+
+    let prompt = format!(
+        "Summarize the topic \"{}\" for a student exam prep context. PYQ context: {}. \
+         Keep it concise, exam-focused, and highlight key concepts. \
+         Return ONLY JSON: {{\"summary\": \"concise topic summary text\"}}",
+        req.topic_name.trim(),
+        req.context.trim()
+    );
+
+    let Some(Value::Object(obj)) = llm.generate_json(&prompt).await else {
+        return Ok(Json(TopicSummaryResponse {
+            summary: "Could not generate AI topic summary. Please try again later.".to_string(),
+        }));
+    };
+
+    let summary = obj.get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("No summary generated.")
+        .to_string();
+
+    Ok(Json(TopicSummaryResponse { summary }))
+}
+
+#[derive(Deserialize, Validate)]
+pub struct MockPaperRequest {
+    #[validate(length(min = 1, max = 200, message = "course name is required"))]
+    pub course_name: String,
+    #[validate(length(min = 1, max = 5000, message = "syllabus topics are required"))]
+    pub syllabus_topics: String,
+    #[validate(range(min = 1, max = 10, message = "count must be 1-10"))]
+    pub count: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct MockPaperResponse {
+    pub questions: Vec<MockQuestion>,
+}
+
+#[derive(Serialize)]
+pub struct MockQuestion {
+    pub question_text: String,
+    pub marks: i32,
+    pub topic_name: String,
+    pub difficulty: String,
+}
+
+/// POST /pyq/ai-mock-paper — generate AI-powered mock PYQ questions for exam prep.
+pub async fn generate_mock_paper(
+    headers: HeaderMap,
+    Json(req): Json<MockPaperRequest>,
+) -> Result<Json<MockPaperResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let count = req.count.unwrap_or(5).clamp(1, 10);
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(MockPaperResponse {
+            questions: vec![MockQuestion {
+                question_text: "AI unavailable — set OPENROUTER_API_KEY or GEMINI_API_KEY to get AI mock papers.".to_string(),
+                marks: 0,
+                topic_name: "General".to_string(),
+                difficulty: "easy".to_string(),
+            }],
+        }));
+    }
+
+    let prompt = format!(
+        "Generate {} mock previous-year exam questions for the course \"{}\". \
+         Syllabus topics: {}. \
+         Each question needs: question_text, marks (1-20), topic_name (from syllabus), difficulty (easy/medium/hard). \
+         Return ONLY JSON: {{\"questions\": [{{\"question_text\": \"...\", \"marks\": 10, \"topic_name\": \"...\", \"difficulty\": \"...\"}}]}}",
+        count,
+        req.course_name.trim(),
+        req.syllabus_topics.trim()
+    );
+
+    let Some(Value::Object(obj)) = llm.generate_json(&prompt).await else {
+        return Ok(Json(MockPaperResponse {
+            questions: vec![],
+        }));
+    };
+
+    let questions_arr = obj.get("questions")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let questions: Vec<MockQuestion> = questions_arr
+        .into_iter()
+        .filter_map(|q| {
+            let question_text = q.get("question_text")?.as_str()?.to_string();
+            let marks = q.get("marks")?.as_i64()?.clamp(1, 20) as i32;
+            let topic_name = q.get("topic_name")?.as_str()?.to_string();
+            let difficulty = q.get("difficulty")?.as_str()?.to_string();
+            Some(MockQuestion {
+                question_text,
+                marks,
+                topic_name,
+                difficulty,
+            })
+        })
+        .collect();
+
+    Ok(Json(MockPaperResponse { questions }))
 }

@@ -16,10 +16,12 @@
 # Render logs if the deploy fails its health check.
 #
 # Optional variables can be added in the Render dashboard after creation:
-#   GEMINI_API_KEY   Gemini fallback for PYQ OCR / Viva (otherwise OCR models or
-#                    text-based uploads only)
-#   GEMINI_MODEL     defaults to gemini-2.0-flash
-#   RUST_LOG         defaults to info
+#   OPENROUTER_API_KEY  OpenRouter free-tier key — preferred AI provider for all
+#                       module endpoints when set (https://openrouter.ai/)
+#   OPENROUTER_MODEL    defaults to openrouter/free
+#   GEMINI_API_KEY      Gemini fallback for AI modules + PYQ OCR vision fallback
+#   GEMINI_MODEL        defaults to gemini-2.0-flash
+#   RUST_LOG            defaults to info
 
 services:
   - type: web

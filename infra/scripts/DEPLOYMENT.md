@@ -67,8 +67,10 @@ back to ephemeral local SQLite and losing data on restart.
    - `TURSO_AUTH_TOKEN` = Turso token
    - `JWT_SECRET` = first generated value
    - `PORTAL_CRED_KEY` = second generated value
-4. Optional dashboard env vars after creation: `GEMINI_API_KEY` (PYQ OCR / Viva fallback),
-   `GEMINI_MODEL` (defaults to `gemini-2.0-flash`).
+4. Optional dashboard env vars after creation: `OPENROUTER_API_KEY` (free-tier AI
+   provider, preferred when set), `OPENROUTER_MODEL` (defaults to `openrouter/free`),
+   `GEMINI_API_KEY` (Gemini fallback + PYQ OCR vision fallback), `GEMINI_MODEL`
+   (defaults to `gemini-2.0-flash`).
 5. Deploy and wait for the Docker build (the Rust release build can take a while on the
    first deploy). Render injects `PORT`; do not set it yourself. No persistent disk is
    needed because data lives in Turso.
@@ -201,12 +203,13 @@ triggered manually (Actions → Worker → Run workflow). It reads these reposit
 | `LIBSQL_AUTH_TOKEN` | worker | Alternative token name accepted by the worker |
 | `JWT_SECRET` | API (Render env only) | Required in production; generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
 | `PORTAL_CRED_KEY` | API + worker | Required; 64 hex chars or raw 32-char key; must match between Render and GitHub Actions |
-| `GEMINI_API_KEY` | API + worker (OCR fallback) | Optional; local ocrs models or heuristics are used when unset |
+| `OPENROUTER_API_KEY` | API | Optional; free-tier AI provider for all AI module endpoints — preferred over Gemini when both are set |
+| `GEMINI_API_KEY` | API + worker (AI fallback / OCR fallback) | Optional; local ocrs models or heuristics are used when unset |
 | `SUPABASE_URL` | worker (PDF upload), backup | Optional; Supabase project URL |
 | `SUPABASE_SERVICE_KEY` | worker (PDF upload), backup | Optional; service-role key (or `SUPABASE_SERVICE_ROLE_KEY`) |
 | `SUPABASE_SERVICE_ROLE_KEY` | worker (PDF upload), backup | Alternative name accepted by the worker/backup script |
 
-Optional repository **variables** (`vars.*`): `GEMINI_MODEL`, `OCRS_MODEL_DIR`,
+Optional repository **variables** (`vars.*`): `OPENROUTER_MODEL`, `GEMINI_MODEL`, `OCRS_MODEL_DIR`,
 `PLACEMENT_RSS_URL`, `INTERNSHALA_LISTINGS_URL`, `LINKEDIN_JOBS_URL`, `SUPABASE_BUCKET`.
 
 The API is deployed as the Render web service above (not by a workflow) with the same

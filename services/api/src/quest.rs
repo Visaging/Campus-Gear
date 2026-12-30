@@ -17,6 +17,45 @@ use crate::share::{validate_body, ApiError};
 /// XP needed to level up a track.
 const XP_PER_LEVEL: i64 = 30;
 
+/// A question/answer pair returned by or stored for a generated quest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedQuest {
+    pub id: String,
+    pub track: String,
+    pub title: String,
+    pub description: String,
+    pub prompt: String,
+    pub hint: Option<String>,
+    pub level: i64,
+    pub xp_reward: i64,
+    pub answers: Vec<String>,
+}
+
+/// Request body for POST /quests/generate.
+#[derive(Deserialize, Validate)]
+pub struct GenerateRequest {
+    #[validate(length(min = 1, max = 32, message = "track is required"))]
+    pub track: String,
+    #[validate(range(min = 1, max = 20, message = "count must be between 1 and 20"))]
+    pub count: Option<usize>,
+    #[validate(range(min = 1, max = 3, message = "level must be 1, 2, or 3"))]
+    pub level: Option<i64>,
+}
+
+/// Response body for POST /quests/generate.
+#[derive(Serialize)]
+pub struct GenerateResponse {
+    pub generated: Vec<GeneratedQuest>,
+}
+
+/// Result of LLM-based answer grading.
+#[derive(Debug)]
+struct GradeResult {
+    correct: bool,
+    feedback: String,
+    confidence: f32,
+}
+
 struct TrackDef {
     name: &'static str,
     title: &'static str,
@@ -1116,6 +1155,241 @@ async fn sync_quest_track(
 }
 
 // ---------------------------------------------------------------------------
+// LLM generation & grading
+// ---------------------------------------------------------------------------
+
+async fn try_generate_llm_quests(
+    track: &str,
+    count: usize,
+    level: i64,
+) -> Vec<GeneratedQuest> {
+    let llm = crate::llm::LLM::from_env();
+    if !llm.is_available() {
+        return Vec::new();
+    }
+    let prompt = format!(
+        "Generate {count} ShellQuest questions for the track \"{track}\" at level {level} difficulty. \
+         Return ONLY a JSON array of objects with keys: \
+         \"title\" (short name, max 40 chars), \
+         \"description\" (one sentence), \
+         \"prompt\" (the question, max 200 chars), \
+         \"hint\" (optional, max 120 chars), \
+         \"answers\" (array of 2-5 accepted answer strings), \
+         \"xp_reward\" (integer 10-25). \
+         Keep questions practical and command/tool-focused.",
+    );
+    let Some(arr) = llm.generate_json_array(&prompt).await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for v in arr {
+        let id = Uuid::new_v4().to_string();
+        out.push(GeneratedQuest {
+            id,
+            track: track.to_string(),
+            title: v.get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Untitled")
+                .to_string(),
+            description: v.get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            prompt: v.get("prompt")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            hint: v.get("hint")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            level,
+            xp_reward: v.get("xp_reward")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10),
+            answers: v.get("answers")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+    }
+    out
+}
+
+/// Grade a user answer using the LLM, with exact-match fallback.
+async fn grade_answer(
+    quest: &GeneratedQuest,
+    user_answer: &str,
+) -> GradeResult {
+    // Fast path: exact match via normalize_answer (no LLM call needed)
+    let normalized = normalize_answer(user_answer);
+    let exact_match = quest
+        .answers
+        .iter()
+        .any(|a| normalize_answer(a) == normalized);
+    if exact_match {
+        return GradeResult {
+            correct: true,
+            feedback: "Correct!".to_string(),
+            confidence: 1.0,
+        };
+    }
+
+    // LLM path: ask the configured LLM provider to judge semantic correctness
+    let llm = crate::llm::LLM::from_env();
+    if !llm.is_available() {
+        return GradeResult {
+            correct: false,
+            feedback: "Not quite — try again.".to_string(),
+            confidence: 0.0,
+        };
+    }
+    let prompt = format!(
+        "You are grading a ShellQuest answer. \
+         Question: {prompt} \
+         Accepted answers (reference): {answers} \
+         User's answer: {user_answer} \
+         Is the user's answer correct? Consider equivalent phrasing, synonyms, and partial credit. \
+         Return ONLY JSON: {{\"correct\": true/false, \"feedback\": \"short explanation\", \"confidence\": 0.0-1.0}}",
+        prompt = quest.prompt,
+        answers = quest.answers.join(", "),
+        user_answer = user_answer
+    );
+    let Some(parsed) = llm.generate_json(&prompt).await else {
+        return GradeResult {
+            correct: false,
+            feedback: "Not quite — try again.".to_string(),
+            confidence: 0.0,
+        };
+    };
+    let correct = parsed.get("correct").and_then(|v| v.as_bool()).unwrap_or(false);
+    let feedback = parsed
+        .get("feedback")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Not quite — try again.")
+        .to_string();
+    let confidence = parsed
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.5) as f32;
+    GradeResult {
+        correct,
+        feedback,
+        confidence,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DB helpers for generated quests
+// ---------------------------------------------------------------------------
+
+async fn save_generated_quests(
+    db: &DbPool,
+    user_id: &str,
+    quests: &[GeneratedQuest],
+) -> Result<(), ApiError> {
+    for q in quests {
+        let id = &q.id;
+        db.execute(
+            "INSERT INTO quests (id, user_id, track, title, description, prompt, hint, level, xp_reward, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'generated')",
+            libsql::params![
+                id,
+                user_id.to_string(),
+                q.track.clone(),
+                q.title.clone(),
+                q.description.clone(),
+                q.prompt.clone(),
+                q.hint.clone().unwrap_or_default(),
+                q.level,
+                q.xp_reward,
+            ],
+        )
+        .await
+        .map_err(|e| ApiError::internal("failed to insert generated quest", e))?;
+
+        for (idx, ans) in q.answers.iter().enumerate() {
+            db.execute(
+                "INSERT INTO quest_answers (id, quest_id, answer_text) VALUES (?1, ?2, ?3)",
+                libsql::params![
+                    format!("{}-{}", id, idx),
+                    id,
+                    ans.clone(),
+                ],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to insert quest answer", e))?;
+        }
+    }
+    Ok(())
+}
+
+async fn load_generated_quests_for_track(
+    db: &DbPool,
+    user_id: &str,
+    track: &str,
+) -> Result<Vec<GeneratedQuest>, ApiError> {
+    let mut rows = db
+        .query(
+            "SELECT id, title, description, prompt, hint, level, xp_reward FROM quests WHERE user_id = ?1 AND track = ?2 AND source = 'generated'",
+            libsql::params![user_id.to_string(), track.to_string()],
+        )
+        .await
+        .map_err(|e| ApiError::internal("failed to load generated quests", e))?;
+
+    let mut out = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .await
+        .map_err(|e| ApiError::internal("failed to read generated quest", e))?
+    {
+        let id: String = row.get::<String>(0).unwrap_or_default();
+        let title: String = row.get::<String>(1).unwrap_or_default();
+        let description: String = row.get::<String>(2).unwrap_or_default();
+        let prompt: String = row.get::<String>(3).unwrap_or_default();
+        let hint: Option<String> = row.get::<Option<String>>(4).ok().flatten();
+        let level: i64 = row.get::<i64>(5).unwrap_or(1);
+        let xp_reward: i64 = row.get::<i64>(6).unwrap_or(10);
+
+        // Load answers
+        let mut ans_rows = db
+            .query(
+                "SELECT answer_text FROM quest_answers WHERE quest_id = ?1",
+                libsql::params![id.clone()],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to load quest answers", e))?;
+        let mut answers = Vec::new();
+        while let Some(ans_row) = ans_rows
+            .next()
+            .await
+            .map_err(|e| ApiError::internal("failed to read quest answer", e))?
+        {
+            if let Ok(ans) = ans_row.get::<Option<String>>(0) {
+                if let Some(a) = ans {
+                    answers.push(a);
+                }
+            }
+        }
+
+        out.push(GeneratedQuest {
+            id,
+            track: track.to_string(),
+            title,
+            description,
+            prompt,
+            hint,
+            level,
+            xp_reward,
+            answers,
+        });
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
 
@@ -1132,6 +1406,54 @@ pub async fn list_quests(
         tracks.push(load_track(&db, &user_id, track).await?);
     }
 
+    // Append user-generated quests that have no completions yet as extra quests
+    // in their respective tracks.
+    for track in TRACKS.iter() {
+        let generated = load_generated_quests_for_track(&db, &user_id, track.name).await?;
+        if let Some(track_dto) = tracks.iter_mut().find(|t| t.track_name == track.name) {
+            let mut completed_ids: Vec<String> = Vec::new();
+            let mut rows = db
+                .query(
+                    "SELECT quest_id FROM quest_completions WHERE user_id = ?1 AND track = ?2",
+                    libsql::params![user_id.to_string(), track.name.to_string()],
+                )
+                .await
+                .map_err(|e| ApiError::internal("failed to load quest completions", e))?;
+            while let Some(row) = rows
+                .next()
+                .await
+                .map_err(|e| ApiError::internal("failed to read quest completion", e))?
+            {
+                if let Ok(qid) = row.get::<Option<String>>(0) {
+                    if let Some(q) = qid {
+                        completed_ids.push(q);
+                    }
+                }
+            }
+
+            for gq in generated {
+                let completed = completed_ids.iter().any(|c| c == gq.id);
+                track_dto.quests.push(QuestDto {
+                    id: gq.id,
+                    title: gq.title,
+                    description: gq.description,
+                    prompt: gq.prompt,
+                    hint: gq.hint.unwrap_or_default(),
+                    xp_reward: gq.xp_reward,
+                    level: gq.level,
+                    difficulty: difficulty_label(gq.level).to_string(),
+                    recommended: false,
+                    completed,
+                });
+            }
+
+            // Recompute counts after adding generated quests
+            track_dto.total_count = track_dto.quests.len();
+            track_dto.completed_count = track_dto.quests.iter().filter(|q| q.completed).count();
+            track_dto.mastery = track_mastery_label(track_dto.completed_count, track_dto.total_count).to_string();
+        }
+    }
+
     // Rotate completed tracks to the end and bubble active/in-progress tracks to the top.
     tracks.sort_by_key(|t| {
         let done = t.total_count > 0 && t.completed_count >= t.total_count;
@@ -1146,6 +1468,42 @@ pub async fn list_quests(
     Ok(Json(QuestsResponse { tracks, total_xp, completed_total, quests_total }))
 }
 
+/// POST /quests/generate — generate fresh LLM questions for a track.
+pub async fn generate_quests(
+    State(db): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<GenerateRequest>,
+) -> Result<Json<GenerateResponse>, ApiError> {
+    let user_id = user_id_from_headers(&headers)
+        .map_err(|_| ApiError::unauthorized("missing or invalid Authorization token"))?;
+    validate_body(&req)?;
+
+    let track = req.track.trim();
+    let level = req.level.unwrap_or(1).clamp(1, 3);
+    let count = req.count.unwrap_or(4).clamp(1, 20);
+
+    // Verify track exists
+    let _ = TRACKS
+        .iter()
+        .find(|t| t.name == track)
+        .ok_or_else(|| ApiError::not_found("track not found"))?;
+
+    // Generate via LLM
+    let generated = try_generate_llm_quests(track, count, level).await;
+
+    if generated.is_empty() {
+        return Err(ApiError::internal(
+            "failed to generate quests",
+            "LLM unavailable or empty response",
+        ));
+    }
+
+    // Persist
+    save_generated_quests(&db, user_id, &generated).await?;
+
+    Ok(Json(GenerateResponse { generated }))
+}
+
 /// POST /quest/complete — validate an answer and record the completion.
 pub async fn complete_quest(
     State(db): State<DbPool>,
@@ -1156,17 +1514,92 @@ pub async fn complete_quest(
         .map_err(|_| ApiError::unauthorized("missing or invalid Authorization token"))?;
     validate_body(&req)?;
 
-    let quest = QUESTS
-        .iter()
-        .find(|q| q.id == req.quest_id.as_str())
-        .ok_or_else(|| ApiError::not_found("quest not found"))?;
+    // Look up quest in hardcoded catalog first, then generated quests
+    let (quest_id, track_name, prompt, hint, answers, base_xp, quest_level) =
+        if let Some(q) = QUESTS.iter().find(|q| q.id == req.quest_id.as_str()) {
+            (
+                q.id.to_string(),
+                q.track.to_string(),
+                q.prompt.to_string(),
+                q.hint.to_string(),
+                q.answers.iter().map(|s| s.to_string()).collect(),
+                q.xp_reward,
+                q.level,
+            )
+        } else {
+            // Look up generated quest from DB
+            let mut rows = db
+                .query(
+                    "SELECT title, description, prompt, hint, level, xp_reward FROM quests WHERE id = ?1 AND user_id = ?2",
+                    libsql::params![req.quest_id.as_str(), user_id.to_string()],
+                )
+                .await
+                .map_err(|e| ApiError::internal("failed to look up generated quest", e))?;
+            let Some(row) = rows.next().await.map_err(|e| ApiError::internal("failed to read generated quest", e))?
+            else {
+                return Err(ApiError::not_found("quest not found"));
+            };
+            let _title: String = row.get::<String>(0).unwrap_or_default();
+            let _description: String = row.get::<String>(1).unwrap_or_default();
+            let prompt_db: String = row.get::<String>(2).unwrap_or_default();
+            let hint_db: Option<String> = row.get::<Option<String>>(3).ok().flatten();
+            let level_db: i64 = row.get::<i64>(4).unwrap_or(1);
+            let xp_db: i64 = row.get::<i64>(5).unwrap_or(10);
+
+            // Load answers
+            let mut ans_rows = db
+                .query(
+                    "SELECT answer_text FROM quest_answers WHERE quest_id = ?1",
+                    libsql::params![req.quest_id.as_str()],
+                )
+                .await
+                .map_err(|e| ApiError::internal("failed to load quest answers", e))?;
+            let mut answers_db = Vec::new();
+            while let Some(ans_row) = ans_rows
+                .next()
+                .await
+                .map_err(|e| ApiError::internal("failed to read quest answer", e))?
+            {
+                if let Ok(ans) = ans_row.get::<Option<String>>(0) {
+                    if let Some(a) = ans {
+                        answers_db.push(a);
+                    }
+                }
+            }
+
+            let track_db: String = {
+                let mut t_rows = db
+                    .query(
+                        "SELECT track FROM quests WHERE id = ?1",
+                        libsql::params![req.quest_id.as_str()],
+                    )
+                    .await
+                    .map_err(|e| ApiError::internal("failed to read quest track", e))?;
+                if let Some(t_row) = t_rows.next().await.map_err(|e| ApiError::internal("failed to read quest track row", e))? {
+                    t_row.get::<String>(0).unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            };
+
+            (
+                req.quest_id.clone(),
+                track_db,
+                prompt_db,
+                hint_db.unwrap_or_default(),
+                answers_db,
+                xp_db,
+                level_db,
+            )
+        };
+
     let track = TRACKS
         .iter()
-        .find(|t| t.name == quest.track)
+        .find(|t| t.name == track_name)
         .ok_or_else(|| ApiError::internal("quest catalog is broken", "missing track"))?;
 
     let before = load_track(&db, &user_id, track).await?;
-    if before.quests.iter().any(|q| q.id == quest.id && q.completed) {
+    if before.quests.iter().any(|q| q.id == req.quest_id.as_str() && q.completed) {
         return Ok(Json(CompleteResponse {
             correct: true,
             already_completed: true,
@@ -1178,33 +1611,55 @@ pub async fn complete_quest(
         }));
     }
 
+    // Grade the answer — try exact match first, then LLM
     let normalized = normalize_answer(&req.answer);
-    let correct = quest
-        .answers
-        .iter()
-        .any(|a| normalize_answer(a) == normalized);
+    let exact_correct = answers.iter().any(|a| normalize_answer(a) == normalized);
 
-    if !correct {
+    let grade = if exact_correct {
+        GradeResult {
+            correct: true,
+            feedback: "Correct!".to_string(),
+            confidence: 1.0,
+        }
+    } else {
+        grade_answer(
+            &GeneratedQuest {
+                id: quest_id.clone(),
+                track: track_name.clone(),
+                title: String::new(),
+                description: String::new(),
+                prompt,
+                hint: Some(hint.clone()),
+                level: quest_level,
+                xp_reward: base_xp,
+                answers,
+            },
+            &req.answer,
+        )
+        .await
+    };
+
+    if !grade.correct {
         return Ok(Json(CompleteResponse {
             correct: false,
             already_completed: false,
             xp_gained: 0,
             level_up: false,
-            message: "Not quite — try again.".to_string(),
-            hint: Some(quest.hint.to_string()),
+            message: grade.feedback,
+            hint: Some(hint),
             track: before,
         }));
     }
 
-    let award = scaled_xp_reward(quest.xp_reward, quest.level, before.current_level);
+    let award = scaled_xp_reward(base_xp, quest_level, before.current_level);
     let id = Uuid::new_v4().to_string();
     db.execute(
         "INSERT INTO quest_completions (id, user_id, quest_id, track, xp) VALUES (?1, ?2, ?3, ?4, ?5)",
         libsql::params![
             id,
             user_id.clone(),
-            quest.id.to_string(),
-            quest.track.to_string(),
+            req.quest_id.as_str(),
+            track_name,
             award
         ],
     )

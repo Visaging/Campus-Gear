@@ -305,54 +305,21 @@ async fn try_generate_llm_questions(
     if needed == 0 {
         return Vec::new();
     }
-    let Ok(api_key) = std::env::var("GEMINI_API_KEY") else {
-        return Vec::new();
-    };
-    if api_key.trim().is_empty() {
+    let llm = crate::llm::LLM::from_env();
+    if !llm.is_available() {
         return Vec::new();
     }
-    let model = std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-2.0-flash".to_string());
     let prompt = format!(
         "Generate {needed} concise oral-viva questions on the topic \"{}\" at {} difficulty. \
          Return ONLY a JSON array of objects with keys \"question_text\" (string) and \"marks\" (integer 5-15).",
         topic.replace('"', ""),
         difficulty
     );
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-        model.trim()
-    );
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
+    let Some(arr) = llm.generate_json_array(&prompt).await else {
         return Vec::new();
     };
-    let payload = json!({
-        "contents": [{ "parts": [{ "text": prompt }] }],
-        "generationConfig": { "temperature": 0.4, "responseMimeType": "application/json" }
-    });
-    let Ok(resp) = client
-        .post(&url)
-        .header("x-goog-api-key", api_key.trim())
-        .json(&payload)
-        .send()
-        .await
-    else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(body) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    let text = body
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    parse_llm_questions_json(text, needed)
+    let raw = Value::Array(arr).to_string();
+    parse_llm_questions_json(&raw, needed)
 }
 
 // ---------------------------------------------------------------------------

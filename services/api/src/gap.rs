@@ -9,6 +9,9 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+
+use crate::llm::LLM;
+use serde_json::Value;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
@@ -494,6 +497,57 @@ pub async fn submit_marks(
     let _ = crate::streak::award_xp(&db, &user_id, 20).await;
 
     Ok(Json(to_response(report_id, report)))
+}
+
+#[derive(Deserialize, Validate)]
+pub struct FixPlanRequest {
+    #[validate(length(min = 1, max = 5000, message = "topics text is required"))]
+    pub topics: String,
+    #[validate(range(min = 1, max = 10, message = "count must be 1-10"))]
+    pub count: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct FixPlanResponse {
+    pub plan: String,
+}
+
+/// POST /gap/fix-plan — generate an AI-powered study fix plan from weak topics.
+pub async fn generate_fix_plan(
+    headers: HeaderMap,
+    Json(req): Json<FixPlanRequest>,
+) -> Result<Json<FixPlanResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let count = req.count.unwrap_or(5).clamp(1, 10);
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(FixPlanResponse {
+            plan: "AI unavailable — set OPENROUTER_API_KEY or GEMINI_API_KEY to get AI-generated study plans.".to_string(),
+        }));
+    }
+
+    let prompt = format!(
+        "A student is weak in these topics: {topics}. \
+         Generate a practical, step-by-step study fix plan with {count} prioritized actions. \
+         For each action include: topic, what to do, resources to use, and time estimate. \
+         Return ONLY JSON: {{\"plan\": \"detailed markdown-formatted study plan\"}}",
+        topics = req.topics.trim(),
+    );
+
+    let Some(Value::Object(obj)) = llm.generate_json(&prompt).await else {
+        return Ok(Json(FixPlanResponse {
+            plan: "Could not generate AI plan. Please try again later.".to_string(),
+        }));
+    };
+
+    let plan = obj.get("plan")
+        .and_then(|v| v.as_str())
+        .unwrap_or("No plan generated.")
+        .to_string();
+
+    Ok(Json(FixPlanResponse { plan }))
 }
 
 /// GET /gap/report — latest saved gap report for the user (optionally per course).

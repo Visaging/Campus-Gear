@@ -11,14 +11,17 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+use serde_json::Value;
+
+use crate::llm::LLM;
+use crate::auth::user_id_from_headers;
+use crate::db::DbPool;
+use crate::share::{validate_body, ApiError};
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
-
-use crate::auth::user_id_from_headers;
-use crate::db::DbPool;
-use crate::share::{validate_body, ApiError};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CustomTemplate {
@@ -454,6 +457,56 @@ pub async fn autofill(
         skills: user.skills,
         links,
     }))
+}
+
+/// POST /resume/ai-summary -> generate an AI-enhanced professional summary from user details.
+/// GET  /resume/{id}     -> full generated resume document
+
+#[derive(Deserialize, Validate)]
+pub struct AiSummaryRequest {
+    #[validate(length(min = 1, max = 2000, message = "details are required"))]
+    pub details: String,
+}
+
+#[derive(Serialize)]
+pub struct AiSummaryResponse {
+    pub summary: String,
+}
+
+/// POST /resume/ai-summary — generate an AI-enhanced professional summary from user details.
+pub async fn generate_ai_summary(
+    headers: HeaderMap,
+    Json(req): Json<AiSummaryRequest>,
+) -> Result<Json<AiSummaryResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(AiSummaryResponse {
+            summary: "AI unavailable — set OPENROUTER_API_KEY or GEMINI_API_KEY to get AI-generated resume summaries.".to_string(),
+        }));
+    }
+
+    let prompt = format!(
+        "Write a 2-3 sentence professional resume summary for a student based on these details: \"{}\". \
+         Keep it concise, ATS-friendly, and tailored for entry-level roles. \
+         Return ONLY JSON: {\"summary\": \"the summary text\"}",
+        req.details.trim()
+    );
+
+    let Some(Value::Object(obj)) = llm.generate_json(&prompt).await else {
+        return Ok(Json(AiSummaryResponse {
+            summary: "Could not generate AI summary. Please try again later.".to_string(),
+        }));
+    };
+
+    let summary = obj.get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("No summary generated.")
+        .to_string();
+
+    Ok(Json(AiSummaryResponse { summary }))
 }
 
 /// POST /resume/generate — build + store a new resume version.

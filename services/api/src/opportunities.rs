@@ -12,11 +12,13 @@ use axum::{
 use chrono::{NaiveDate, Utc};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::llm::LLM;
 use crate::auth::user_id_from_headers;
 use crate::db::DbPool;
 use crate::share::{validate_body, ApiError};
@@ -429,7 +431,7 @@ async fn load_opportunities(db: &DbPool) -> Result<Vec<OppRow>, ApiError> {
     let mut rows = db
         .query(
             "SELECT id, title, description, opportunity_type, source_url, deadline, min_cgpa, eligible_branches, eligible_years FROM opportunities ORDER BY created_at ASC, rowid ASC",
-            libsql::params![1i64],
+            libsql::params![],
         )
         .await
         .map_err(|e| ApiError::internal("failed to load opportunities", e))?;
@@ -1072,6 +1074,56 @@ pub async fn apply(
         opportunity_id: opp_id,
         title,
     }))
+}
+
+#[derive(Deserialize, Validate)]
+pub struct MatchExplainRequest {
+    #[validate(length(min = 1, max = 2000, message = "opportunity description is required"))]
+    pub opportunity_description: String,
+    #[validate(length(min = 1, max = 2000, message = "student profile is required"))]
+    pub student_profile: String,
+}
+
+#[derive(Serialize)]
+pub struct MatchExplainResponse {
+    pub explanation: String,
+}
+
+/// POST /opportunities/ai-match-explain — generate an AI-powered match explanation for an opportunity.
+pub async fn generate_match_explain(
+    headers: HeaderMap,
+    Json(req): Json<MatchExplainRequest>,
+) -> Result<Json<MatchExplainResponse>, ApiError> {
+    validate_body(&req)?;
+
+    let llm = LLM::from_env();
+
+    if !llm.is_available() {
+        return Ok(Json(MatchExplainResponse {
+            explanation: "AI unavailable — set OPENROUTER_API_KEY or GEMINI_API_KEY to get AI match explanations.".to_string(),
+        }));
+    }
+
+    let prompt = format!(
+        "Explain why this opportunity is a good match for a student. Opportunity: {}. \
+         Student profile: {}. \
+         Return ONLY JSON: {{\"explanation\": \"concise match explanation text\"}}",
+        req.opportunity_description.trim(),
+        req.student_profile.trim()
+    );
+
+    let Some(Value::Object(obj)) = llm.generate_json(&prompt).await else {
+        return Ok(Json(MatchExplainResponse {
+            explanation: "Could not generate AI match explanation. Please try again later.".to_string(),
+        }));
+    };
+
+    let explanation = obj.get("explanation")
+        .and_then(|v| v.as_str())
+        .unwrap_or("No explanation generated.")
+        .to_string();
+
+    Ok(Json(MatchExplainResponse { explanation }))
 }
 
 #[cfg(test)]
