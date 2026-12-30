@@ -61,4 +61,6 @@ jobs:
         run: pnpm --filter @campusgear/app exec tsc --noEmit
 
       - name: Build static site (Cloudflare Pages output)
+        env:
+          NEXT_PUBLIC_API_BASE: https://campusgear-api.onrender.com
         run: pnpm --filter @campusgear/site build
