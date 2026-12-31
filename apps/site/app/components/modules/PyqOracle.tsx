@@ -347,12 +347,14 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
           subtitle={`${detail.course.code || "—"} · ${detail.papers.length} paper${detail.papers.length === 1 ? "" : "s"} · ${detail.questions.length} question${detail.questions.length === 1 ? "" : "s"}`}
         >
           <h3 className="mod-subhead">Topic likelihood</h3>
-          {detail.topics.length === 0 ? (
+          {detail.topics.filter((t) => t.question_count > 0).length === 0 ? (
             <EmptyBlock title="No topics tagged yet." />
           ) : (
             <ul className="mod-list">
-              {detail.topics.map((topic) => {
-                const pct = Math.max(0, Math.min(100, Math.round(topic.likelihood)));
+              {detail.topics
+                .filter((t) => t.question_count > 0)
+                .map((topic) => {
+                const pct = Math.max(0, Math.min(100, Math.round(topic.likelihood * 100)));
                 const weights = topic.year_weights.map(([y, c]) => `${y}×${c}`).join(", ");
                 return (
                   <li key={topic.topic_name} className="mod-likelihood">

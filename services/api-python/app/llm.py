@@ -10,7 +10,8 @@ from typing import List, Optional
 
 import requests
 
-from .config import openrouter_api_key, gemini_api_key, gemini_model
+from .config import openrouter_api_key, gemini_api_key, gemini_model_candidates
+from .gemini import generate_text
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,8 @@ def match_topics(
         except Exception as exc:
             logger.warning(f"OpenRouter match failed: {exc}")
 
-    # Try Gemini fallback
-    if gemini_key and gemini_model_name:
+    # Try Gemini fallback (walks the model fallback chain internally)
+    if gemini_key:
         try:
             result = _match_gemini(
                 extracted_text, topics, gemini_key, gemini_model_name
@@ -109,21 +110,26 @@ def _match_gemini(
     extracted_text: str,
     topics: List[str],
     api_key: str,
-    model_name: str,
+    model_name: Optional[str] = None,
 ) -> str:
-    import google.generativeai as genai
-
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel(model_name)
+    """Gemini topic match via REST, walking the model fallback chain."""
     topics_list = "\n".join(f"- {t}" for t in topics)
-    resp = model.generate_content(
+    models: Optional[List[str]] = None
+    if model_name:
+        models = [model_name] + [
+            m for m in gemini_model_candidates() if m != model_name
+        ]
+    content = generate_text(
         "Given this extracted question text and a list of syllabus topics, "
         "pick the SINGLE most relevant topic. Reply with ONLY the topic name.\n\n"
         f"Question text:\n{extracted_text[:2000]}\n\n"
         f"Topics:\n{topics_list}",
-        generation_config={"temperature": 0, "max_output_tokens": 100},
-    )
-    content = (resp.text or "").strip()
+        api_key,
+        temperature=0,
+        max_output_tokens=100,
+        json_mode=False,
+        models=models,
+    ).strip()
     for t in topics:
         if t.lower() == content.lower():
             return t

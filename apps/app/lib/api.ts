@@ -63,7 +63,10 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
     data = null;
   }
   if (!res.ok) {
-    const message = data?.error ?? `Request failed (${res.status})`;
+    const message =
+      (typeof data?.error === "string" && data.error) ||
+      (typeof data?.detail === "string" && data.detail) ||
+      `Request failed (${res.status})`;
     throw new ApiError(res.status, message);
   }
   return data as T;

@@ -77,27 +77,48 @@ def turso_auth_token() -> str | None:
     return os.getenv("TURSO_AUTH_TOKEN") or os.getenv("LIBSQL_AUTH_TOKEN")
 
 
-# ── Optional AI / OCR config ──────────────────────────────────────
+# ── Optional AI config ────────────────────────────────────────────
 
 def openrouter_api_key() -> str | None:
     return os.getenv("OPENROUTER_API_KEY") or None
+
+
+def openrouter_model() -> str:
+    # Vision-capable model used for paper/syllabus extraction.
+    # particle-ai/particle-1 accepts image input (text+image->text).
+    return os.getenv("OPENROUTER_MODEL", "").strip() or "particle-ai/particle-1"
+
+
+def openrouter_fallback_model() -> str:
+    # Second OpenRouter attempt when the primary model fails. The free-models
+    # router picks an available free model for each request.
+    return os.getenv("OPENROUTER_FALLBACK_MODEL", "").strip() or "openrouter/free"
 
 
 def gemini_api_key() -> str | None:
     return os.getenv("GEMINI_API_KEY") or None
 
 
-def gemini_model() -> str | None:
-    return os.getenv("GEMINI_MODEL") or None
+# Built-in Gemini model fallback chain, tried in order until one answers.
+# Google retires model names regularly (`gemini-2.0-flash` is shut down), so a
+# single hardcoded model is guaranteed to rot. All entries accept text+image.
+# Mirrors the Rust chain in services/api/src/llm.rs.
+GEMINI_MODEL_CHAIN = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-flash-latest",
+)
 
 
-def ocr_python() -> str | None:
-    return os.getenv("OCR_PYTHON") or None
-
-
-def ocr_script() -> str | None:
-    return os.getenv("OCR_SCRIPT") or None
-
-
-def ocrs_model_dir() -> str:
-    return os.getenv("OCRS_MODEL_DIR", "./data/models")
+def gemini_model_candidates() -> list[str]:
+    """Ordered Gemini model candidates: `GEMINI_MODEL` env (if set) first,
+    then the built-in fallback chain (deduplicated)."""
+    out: list[str] = []
+    env = os.getenv("GEMINI_MODEL", "").strip()
+    if env:
+        out.append(env)
+    for model in GEMINI_MODEL_CHAIN:
+        if model not in out:
+            out.append(model)
+    return out

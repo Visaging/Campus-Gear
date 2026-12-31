@@ -1,6 +1,6 @@
 # Campus Gear API — FastAPI (Python port)
 
-FastAPI-based Python API that replaces the Rust axum backend for Campus Gear. Serves the Next.js frontend (`apps/site`) with full route parity, JWT auth, PYQ (previous-year question) management, OCR paper/syllabus uploads via RapidOCR → Tesseract → Gemini, and LLM topic matching via OpenRouter → Gemini → keyword fallback.
+FastAPI-based Python API that replaces the Rust axum backend for Campus Gear. Serves the Next.js frontend (`apps/site`) with full route parity, JWT auth, PYQ (previous-year question) management, AI-vision paper/syllabus uploads via OpenRouter (particle-1 → openrouter/free) → Gemini fallback, and LLM topic matching via OpenRouter → Gemini → keyword fallback.
 
 Designed to deploy on **Render free tier** with Docker, backed by **libSQL** (local SQLite file in dev; Turso remote in prod).
 
@@ -10,7 +10,7 @@ Designed to deploy on **Render free tier** with Docker, backed by **libSQL** (lo
 
 ```
 services/api-python/
-├── Dockerfile                  # python:3.11-slim + system OCR deps + uvicorn CMD
+├── Dockerfile                  # python:3.11-slim + uvicorn CMD (no OCR engine)
 ├── requirements.txt            # pinned Python dependencies
 ├── .env.example                # copy to .env and fill in
 ├── render.yaml                 # Render service definition (optional)
@@ -20,7 +20,7 @@ services/api-python/
     ├── config.py               # env-based config with prod fail-fast
     ├── db.py                   # libSQL sync client wrapper (execute/query/fetch_one)
     ├── auth.py                 # bcrypt hashing, JWT HS256, auth dependencies
-    ├── ocr.py                  # RapidOCR (in-memory) → Tesseract → Gemini chain
+    ├── vision.py               # vision-LLM extraction: particle-1 → openrouter/free → Gemini
     └── llm.py                  # OpenRouter → Gemini → keyword topic matching
 ```
 
@@ -47,12 +47,11 @@ Visit `http://localhost:8080/docs` for the interactive Swagger UI and `http://lo
 | `DATABASE_URL` | `file:local.db` | libSQL local file path for dev |
 | `JWT_SECRET` | `dev-secret-change-me` | HS256 signing key |
 | `PORTAL_CRED_KEY` | `dev-portal-key` | Portal credential encryption key |
-| `OPENROUTER_API_KEY` | `` | optional — LLM topic matching primary |
-| `GEMINI_API_KEY` | `` | optional — OCR + LLM fallback |
-| `GEMINI_MODEL` | `gemini-1.5-flash` | Gemini model name |
-| `OCR_PYTHON` | `` | path to Python binary for RapidOCR subprocess (if needed) |
-| `OCR_SCRIPT` | `infra/ocr/rapidocr_cli.py` | RapidOCR CLI path |
-| `OCRS_MODEL_DIR` | `` | RapidOCR model directory |
+| `OPENROUTER_API_KEY` | `` | LLM topic matching + primary vision extraction |
+| `OPENROUTER_MODEL` | `particle-ai/particle-1` | Vision model for paper/syllabus photos (must accept image input; `particle-ai/particle-1:free` also works) |
+| `OPENROUTER_FALLBACK_MODEL` | `openrouter/free` | Second OpenRouter attempt when the primary model fails (free-models router) |
+| `GEMINI_API_KEY` | `` | fallback vision + LLM |
+| `GEMINI_MODEL` | (optional) | Model override, tried first; built-in fallback chain `gemini-3.5-flash-lite → gemini-3.8-flash → gemini-3.6-flash → gemini-flash-latest` |
 
 **Production:** `IDK_ENV=production` panics at startup if `JWT_SECRET`, `PORTAL_CRED_KEY`, or `DATABASE_URL` are missing.
 
@@ -99,8 +98,10 @@ Existing Rust SQL migrations (`services/api/migrations/001_*.sql` … `010_*.sql
 | `POST` | `/pyq/syllabus` | Syllabus topics upload (JSON body) |
 | `GET` | `/pyq/topics/{course_id}` | Topic likelihood with PYQ counts & year weights |
 | `GET` | `/pyq/{course_id}` | Course detail (papers, questions, topics) |
-| `POST` | `/pyq/upload-file` | OCR-based paper upload (`multipart/form-data`) |
-| `POST` | `/pyq/syllabus-file` | OCR-based syllabus upload (`multipart/form-data`) |
+| `POST` | `/pyq/upload-file` | AI-vision paper upload from image (base64 JSON) |
+| `POST` | `/pyq/upload-files` | AI-vision paper upload from multiple images in parallel |
+| `POST` | `/pyq/syllabus-file` | AI-vision syllabus upload from image (base64 JSON) |
+| `POST` | `/pyq/batch-upload` | Unified syllabus + multiple papers upload in one flow |
 | `POST` | `/pyq/ai-topic-summary` | AI-generated topic summary |
 | `POST` | `/pyq/ai-mock-paper` | AI-generated mock paper |
 
@@ -115,22 +116,23 @@ Full request/response schemas are defined via Pydantic models in `app/main.py` a
 
 ---
 
-## OCR chain (RapidOCR → Tesseract → Gemini)
+## Vision extraction (particle-1 → openrouter/free → Gemini, no local OCR)
 
-The OCR pipeline lives in `app/ocr.py` and is initialized **once at startup** so the ONNX model stays in memory (no per-image subprocess overhead — the main performance fix for the ~2-minute PYQ upload on Render):
+The upload pipeline lives in `app/vision.py`. There is **no local OCR engine** — a single vision-LLM call looks at the image and returns structured JSON directly:
 
-1. **RapidOCR** (in-memory ONNX model) — primary OCR engine
-2. **Tesseract CLI** — fallback if RapidOCR returns empty/low-confidence text
-3. **Gemini vision** — last-resort fallback via `google-generativeai`
+1. **OpenRouter primary** — default model `particle-ai/particle-1` (accepts image input, override with `OPENROUTER_MODEL`). Asked for `{"questions": [{"question_text", "marks", "topic_name"}]}` for papers or `{"topics": [...]}` for syllabi.
+2. **OpenRouter free router** — second attempt with `openrouter/free` (override with `OPENROUTER_FALLBACK_MODEL`), which routes the request to an available free model.
+3. **Gemini vision** — fallback when both OpenRouter attempts fail, error, or return unparseable JSON. Walks the model chain (`GEMINI_MODEL` env if set → `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-flash-latest`) via direct REST (`x-goog-api-key` header): retired models (404) and rate limits fall through to the next model, auth errors (401/403) stop immediately. No SDK — plain `requests`.
+4. **All failed** — endpoints return `503` with `detail: "High demand — the AI reader is overloaded right now. Please try again in a minute."`
 
 ```python
-from app.ocr import init_rapidocr, extract_text_from_image
+from app.vision import extract_questions_from_image, extract_topics_from_image
 
-init_rapidocr()          # called in FastAPI startup event
-text = extract_text_from_image(image_bytes)
+questions = extract_questions_from_image(image_bytes, "image/jpeg", known_topics)
+topics = extract_topics_from_image(image_bytes, "image/png")
 ```
 
-Set `OCR_PYTHON`, `OCR_SCRIPT`, and `OCRS_MODEL_DIR` in `.env` if you need to point at a custom RapidOCR CLI or model directory.
+Known syllabus topics are passed into the prompt so questions are tagged straight onto the user's syllabus topics. Text files (`.txt`/`.md`) go through the lightweight regex parser. Text-based PDFs have their embedded text extracted with `pypdf` and go through the same regex parser; scanned PDFs (no embedded text) return a 422 asking for photos of the pages instead — there is no local OCR.
 
 ---
 
@@ -171,7 +173,7 @@ Set `OPENROUTER_API_KEY` and `GEMINI_API_KEY` in `.env`. If neither is set, the 
    - `PORTAL_CRED_KEY` — strong random string
    - `OPENROUTER_API_KEY` (optional)
    - `GEMINI_API_KEY` (optional)
-   - `GEMINI_MODEL` (optional, default `gemini-1.5-flash`)
+   - `GEMINI_MODEL` (optional — tried before the built-in fallback chain `gemini-3.5-flash-lite → gemini-3.8-flash → gemini-3.6-flash → gemini-flash-latest`)
 
 Render free tier: 512 MB RAM, 0.5 vCPU shared, sleeps after 15 min idle. Cold start on first request after sleep is expected.
 

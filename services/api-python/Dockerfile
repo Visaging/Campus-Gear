@@ -2,11 +2,10 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# System deps: tesseract-ocr CLI, libgl1/libgomp1 for OpenCV/ONNX Runtime (RapidOCR)
+# System deps: CA certificates only — no local OCR engine is bundled;
+# paper/syllabus images are read by a vision LLM (OpenRouter -> Gemini).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
-        tesseract-ocr tesseract-ocr-eng \
-        libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

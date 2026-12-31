@@ -203,7 +203,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const message =
       isRecord(data) && typeof data.error === "string" && data.error.length > 0
         ? data.error
-        : `Request failed (${res.status})`;
+        : isRecord(data) && typeof data.detail === "string" && data.detail.length > 0
+          ? data.detail
+          : `Request failed (${res.status})`;
     throw new ApiError(res.status, message);
   }
 
