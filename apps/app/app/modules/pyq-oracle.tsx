@@ -597,7 +597,7 @@ export default function PyqOracleScreen() {
                       {t.year_weights.map(([y, c]) => `${y}×${c}`).join(", ")}
                     </CampusGearText>
                   </View>
-                ))}
+                ))
             )}
           </CampusGearCard>
 
