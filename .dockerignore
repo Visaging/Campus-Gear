@@ -28,6 +28,7 @@ web-build
 # Local data, backups, models, generated files
 data
 **/data
+!data/models
 graphify-out
 *.db
 *.db-journal
