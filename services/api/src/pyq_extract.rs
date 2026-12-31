@@ -129,8 +129,9 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
         img if img.is_image() => {
             let owned = bytes.to_vec();
             if let Ok(Ok(text)) = tokio::task::spawn_blocking(move || extract_image_with_ocrs(&owned)).await {
-                if !text.trim().is_empty() {
-                    return Ok(text);
+                let cleaned = clean_ocr_text(&text);
+                if !cleaned.trim().is_empty() {
+                    return Ok(cleaned);
                 }
             }
             if let Ok(gemini_text) = extract_with_gemini_bytes(bytes, img.mime()).await {
@@ -212,6 +213,45 @@ async fn extract_with_gemini_bytes(bytes: &[u8], mime: &str) -> Result<String, S
 
 fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Clean local-OCR text from phone photos: strip exam-paper boilerplate and
+/// garbled fragments so only readable question-ish sentences survive.
+fn clean_ocr_text(text: &str) -> String {
+    let noise_patterns = [
+        "maximum marks", "max marks", "roll no", "rollnumber", "rollnumber",
+        "time:", "duration", "instructions:", "instruction", "attempt all",
+        "answer all", "part-a", "part b", "section a", "section b",
+        "page no", "page:", "date:", "branch:", "semester:", "year:",
+        "subject code", "subject:", "course code", "university",
+        "college", "institute", "examination", "hall ticket",
+    ];
+    let mut kept: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let cleaned = collapse_ws(line);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        // Drop lines that are exam boilerplate.
+        if noise_patterns.iter().any(|p| lower.contains(p)) {
+            continue;
+        }
+        // Drop lines that are mostly symbols/numbers (garbled OCR fragments).
+        let letter_count = cleaned.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        let total = cleaned.chars().count();
+        if total > 0 {
+            let ratio = letter_count as f32 / total as f32;
+            if ratio < 0.4 {
+                continue;
+            }
+        }
+        // Keep lines long enough to be a real question fragment.
+        if cleaned.chars().count() >= 8 {
+            kept.push(cleaned);
+        }
+    }
+    kept.join("\n")
 }
 
 fn strip_question_marker(line: &str) -> Option<&str> {
