@@ -22,6 +22,7 @@ LLM chain: OpenRouter primary -> Gemini fallback -> keyword fallback
 """
 
 import base64
+import asyncio
 import logging
 import os
 import uuid
@@ -818,11 +819,17 @@ async def pyq_upload_file(req: UploadFileRequest, user_id: str = Depends(current
     if kind.startswith("image/"):
         try:
             image = Image.open(io.BytesIO(raw)).convert("RGB")
-            extracted_text = extract_text_from_image(
-                image,
-                gemini_api_key=gemini_api_key(),
-                gemini_model=gemini_model(),
+            extracted_text = await asyncio.wait_for(
+                asyncio.to_thread(
+                    extract_text_from_image,
+                    image,
+                    gemini_api_key=gemini_api_key(),
+                    gemini_model=gemini_model(),
+                ),
+                timeout=120,
             )
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=408, detail="OCR timed out — file may be too large or unclear")
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"OCR failed: {exc}")
     elif kind == "text/plain":
@@ -923,11 +930,17 @@ async def pyq_upload_syllabus_file(req: UploadSyllabusFileRequest, user_id: str 
     if kind.startswith("image/"):
         try:
             image = Image.open(io.BytesIO(raw)).convert("RGB")
-            extracted_text = extract_text_from_image(
-                image,
-                gemini_api_key=gemini_api_key(),
-                gemini_model=gemini_model(),
+            extracted_text = await asyncio.wait_for(
+                asyncio.to_thread(
+                    extract_text_from_image,
+                    image,
+                    gemini_api_key=gemini_api_key(),
+                    gemini_model=gemini_model(),
+                ),
+                timeout=120,
             )
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=408, detail="OCR timed out — file may be too large or unclear")
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"OCR failed: {exc}")
     elif kind == "text/plain":

@@ -3,16 +3,52 @@ to Tesseract CLI and optionally Gemini vision as last resort.
 
 No per-image subprocess spawning for RapidOCR — the ONNX model is loaded once
 into memory at startup, which is the main win over the Rust implementation.
+
+Each OCR step has a hard timeout so uploads fail fast instead of hanging
+indefinitely on Render's free tier (512 MB RAM, 0.5 vCPU shared).
 """
 
 import os
 import subprocess
 import logging
-from typing import List, Optional
+import threading
+from typing import List, Optional, Callable, Any
 
 from PIL import Image
 
 logger = logging.getLogger(__name__)
+
+# ── Timeouts (seconds) ────────────────────────────────────────────
+RAPIDOCR_TIMEOUT = 45
+TESSERACT_TIMEOUT = 45
+GEMINI_TIMEOUT = 60
+
+
+def _run_with_timeout(func: Callable[[], Any], timeout: float) -> Any:
+    """Run `func` in a worker thread with a hard timeout.
+
+    Raises TimeoutError if the function does not complete within `timeout`
+    seconds. Note: the worker thread is not forcibly killed (CPython cannot
+    safely kill threads), but the caller stops waiting and treats it as a
+    failure so the OCR chain falls through to the next step.
+    """
+    result_container: list[Any] = []
+    error_container: list[BaseException] = []
+
+    def _target() -> None:
+        try:
+            result_container.append(func())
+        except BaseException as exc:  # noqa: BLE001
+            error_container.append(exc)
+
+    thread = threading.Thread(target=_target, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError(f"Operation timed out after {timeout}s")
+    if error_container:
+        raise error_container[0]
+    return result_container[0] if result_container else None
 
 # ── Globals (initialized at startup) ──────────────────────────────
 _rapidocr_engine = None
@@ -35,14 +71,18 @@ def init_rapidocr() -> bool:
 # ── OCR implementations ───────────────────────────────────────────
 
 def ocr_with_rapidocr(image: Image.Image) -> str:
-    """Run RapidOCR on a PIL Image. Returns extracted text."""
+    """Run RapidOCR on a PIL Image with a hard timeout. Returns extracted text."""
     if _rapidocr_engine is None:
         raise RuntimeError("RapidOCR engine not initialized")
-    result, _ = _rapidocr_engine(image)
-    if not result:
-        return ""
-    lines = [line[1] for line in result if line and len(line) > 1]
-    return "\n".join(lines)
+
+    def _run() -> str:
+        result, _ = _rapidocr_engine(image)
+        if not result:
+            return ""
+        lines = [line[1] for line in result if line and len(line) > 1]
+        return "\n".join(lines)
+
+    return _run_with_timeout(_run, RAPIDOCR_TIMEOUT)
 
 
 def ocr_with_tesseract(image: Image.Image) -> str:
@@ -54,10 +94,11 @@ def ocr_with_tesseract(image: Image.Image) -> str:
     except ImportError:
         pytesseract = None
 
-    # Prefer pytesseract binding if installed
+    # Prefer pytesseract binding if installed (wrap with timeout)
     if pytesseract:
-        text = pytesseract.image_to_string(image)
-        return text.strip()
+        def _run() -> str:
+            return pytesseract.image_to_string(image).strip()
+        return _run_with_timeout(_run, TESSERACT_TIMEOUT)
 
     # Otherwise shell out to the tesseract CLI once (per image, but cheap)
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
@@ -68,7 +109,7 @@ def ocr_with_tesseract(image: Image.Image) -> str:
             ["tesseract", tmp_path, "stdout", "--psm", "6"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=TESSERACT_TIMEOUT,
         )
         return proc.stdout.strip()
     finally:
@@ -84,14 +125,18 @@ def ocr_with_gemini(image: Image.Image, gemini_api_key: str, model: str) -> str:
 
     genai.configure(api_key=gemini_api_key)
     model_obj = genai.GenerativeModel(model)
-    resp = model_obj.generate_content(
-        [
-            "Extract all text from this image. Return ONLY the raw text content, "
-            "no explanations or formatting.",
-            image,
-        ]
-    )
-    return (resp.text or "").strip()
+
+    def _run() -> str:
+        resp = model_obj.generate_content(
+            [
+                "Extract all text from this image. Return ONLY the raw text content, "
+                "no explanations or formatting.",
+                image,
+            ]
+        )
+        return (resp.text or "").strip()
+
+    return _run_with_timeout(_run, GEMINI_TIMEOUT)
 
 
 def extract_text_from_image(
