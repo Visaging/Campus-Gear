@@ -882,6 +882,99 @@ async def pyq_upload_file(req: UploadFileRequest, user_id: str = Depends(current
     return await pyq_upload(forward, user_id)
 
 
+# ── PYQ: upload-files (parallel OCR) ───────────────────────────────
+
+class UploadFileItem(BaseModel):
+    file_name: str = Field(..., max_length=200)
+    content_type: str = Field(default="")
+    data_base64: str
+
+
+class UploadFilesRequest(BaseModel):
+    course_name: str = Field(..., max_length=120)
+    course_code: str = Field(default="", max_length=32)
+    title: str = Field(default="", max_length=200)
+    year: int = 0
+    exam_type: str = Field(default="", max_length=40)
+    files: list[UploadFileItem] = Field(..., min_length=1, max_length=10)
+
+
+@app.post("/pyq/upload-files", response_model=UploadResponse)
+async def pyq_upload_files(req: UploadFilesRequest, user_id: str = Depends(current_user)):
+    """OCR multiple images in parallel and combine all detected questions into one paper.
+
+    Use this for multi-page papers (e.g. page 1, page 2, ...). Each image is
+    OCR'd concurrently via asyncio.gather so total wall-clock time is close to
+    the slowest single image rather than the sum.
+    """
+    from PIL import Image
+    import io
+
+    async def ocr_one(item: UploadFileItem) -> str:
+        raw, kind = _decode_upload(item.file_name, item.content_type, item.data_base64)
+        if not kind.startswith("image/"):
+            return ""
+        try:
+            image = Image.open(io.BytesIO(raw)).convert("RGB")
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    extract_text_from_image,
+                    image,
+                    gemini_api_key=gemini_api_key(),
+                    gemini_model=gemini_model(),
+                ),
+                timeout=120,
+            )
+        except asyncio.TimeoutError:
+            return ""
+        except Exception:
+            return ""
+
+    results = await asyncio.gather(*[ocr_one(item) for item in req.files])
+    combined_text = "\n--- PAGE BREAK ---\n".join(t for t in results if t.strip())
+
+    if not combined_text.strip():
+        raise HTTPException(status_code=422, detail="No text could be extracted from any of the files")
+
+    # Known topics for auto-tagging
+    known_topics = []
+    try:
+        krows = query(
+            "SELECT t.name FROM topics t JOIN syllabi s ON t.syllabus_id = s.id "
+            "JOIN courses c ON s.course_id = c.id WHERE c.user_id = ? AND c.name = ? COLLATE NOCASE",
+            [user_id, req.course_name.strip()],
+        )
+        known_topics = [r[0] for r in krows if r[0]]
+    except Exception:
+        pass
+
+    parsed = _parse_paper_text(combined_text, known_topics)
+    if not parsed:
+        raise HTTPException(
+            status_code=422,
+            detail="No exam questions could be detected in those files. Try numbered lines like 'Q1. ... (10 marks)' or add manually.",
+        )
+
+    year = req.year if 1950 <= req.year <= 2100 else datetime.now(timezone.utc).year
+
+    forward = UploadRequest(
+        course_name=req.course_name,
+        course_code=req.course_code,
+        title=req.title.strip() if req.title.strip() else "pages",
+        year=year,
+        exam_type=req.exam_type.strip() if req.exam_type.strip() else "final",
+        questions=[
+            UploadQuestion(
+                question_text=q["question_text"],
+                marks=q["marks"],
+                topic_name=q["topic_name"],
+            )
+            for q in parsed
+        ],
+    )
+    return await pyq_upload(forward, user_id)
+
+
 # ── PYQ: syllabus-file (OCR) ──────────────────────────────────────
 
 class UploadSyllabusFileRequest(BaseModel):

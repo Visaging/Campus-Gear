@@ -48,6 +48,45 @@ function stripBase64Prefix(value: string): string {
   return trimmed.startsWith("data:") && comma >= 0 ? trimmed.slice(comma + 1) : trimmed;
 }
 
+/**
+ * Downscale an image file to a max dimension (default 1600px) before OCR.
+ * OCR accuracy is barely affected at this size, but processing time drops
+ * significantly (especially on Render's free tier). Returns a base64 string
+ * without the data: prefix.
+ */
+function downscaleImage(file: File, maxDimension = 1600): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width, height } = img;
+      const scale = Math.min(1, maxDimension / Math.max(width, height));
+      if (scale < 1) {
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("Canvas context unavailable"));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL(file.type || "image/jpeg", 0.85);
+      const comma = dataUrl.indexOf(",");
+      resolve(comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Failed to load image for downscaling"));
+    };
+    img.src = url;
+  });
+}
+
 function guessContentType(fileName: string): string | undefined {
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".pdf")) return "application/pdf";
@@ -268,7 +307,12 @@ export default function PyqOracleScreen() {
         setError("File exceeds the 7 MB limit.");
         return;
       }
-      fileToBase64(file)
+      const isImage = /^image\/(png|jpeg|jpg|webp)$/i.test(file.type || guessContentType(file.name) || "");
+      const promise = isImage ? downscaleImage(file, 1600).catch((err) => {
+        console.warn("Downscaling failed, falling back to original:", err.message);
+        return fileToBase64(file);
+      }) : fileToBase64(file);
+      promise
         .then((data_base64) => importPaperFile(file.name, file.type || guessContentType(file.name), data_base64))
         .catch(() => setError("Couldn't extract questions from that file."));
     };
@@ -390,7 +434,12 @@ export default function PyqOracleScreen() {
         setError("File exceeds the 7 MB limit.");
         return;
       }
-      fileToBase64(file)
+      const isImage = /^image\/(png|jpeg|jpg|webp)$/i.test(file.type || guessContentType(file.name) || "");
+      const promise = isImage ? downscaleImage(file, 1600).catch((err) => {
+        console.warn("Downscaling failed, falling back to original:", err.message);
+        return fileToBase64(file);
+      }) : fileToBase64(file);
+      promise
         .then((data_base64) => importSyllabusFile(file.name, file.type || guessContentType(file.name), data_base64))
         .catch(() => setError("Couldn't parse that syllabus file."));
     };
@@ -527,26 +576,28 @@ export default function PyqOracleScreen() {
             {detail.topics.length === 0 ? (
               <CampusGearText size={14} color="muted">No topics tagged yet.</CampusGearText>
             ) : (
-              detail.topics.map((t, i) => (
-                <View
-                  key={`${t.topic_id ?? t.topic_name}-${i}`}
-                  style={{ marginBottom: 10 }}
-                >
-                  <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                    <CampusGearText size={14} weight="600" style={{ flex: 1 }}>
-                      {t.topic_name}
-                      {t.syllabus_covered ? " · on syllabus" : ""}
-                    </CampusGearText>
-                    <CampusGearText size={14} weight="600" style={{ color: theme.accent2 }}>
-                      {Math.round(t.likelihood)}%
+              detail.topics
+                .filter((t) => t.question_count > 0)
+                .map((t, i) => (
+                  <View
+                    key={`${t.topic_id ?? t.topic_name}-${i}`}
+                    style={{ marginBottom: 10 }}
+                  >
+                    <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                      <CampusGearText size={14} weight="600" style={{ flex: 1 }}>
+                        {t.topic_name}
+                        {t.syllabus_covered ? " · on syllabus" : ""}
+                      </CampusGearText>
+                      <CampusGearText size={14} weight="600" style={{ color: theme.accent2 }}>
+                        {Math.round(t.likelihood * 100)}%
+                      </CampusGearText>
+                    </View>
+                    <CampusGearText size={14} color="muted">
+                      {t.question_count} Qs · {t.total_marks} marks ·{" "}
+                      {t.year_weights.map(([y, c]) => `${y}×${c}`).join(", ")}
                     </CampusGearText>
                   </View>
-                  <CampusGearText size={14} color="muted">
-                    {t.question_count} Qs · {t.total_marks} marks ·{" "}
-                    {t.year_weights.map(([y, c]) => `${y}×${c}`).join(", ")}
-                  </CampusGearText>
-                </View>
-              ))
+                ))}
             )}
           </CampusGearCard>
 

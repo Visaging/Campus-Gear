@@ -71,7 +71,12 @@ def init_rapidocr() -> bool:
 # ── OCR implementations ───────────────────────────────────────────
 
 def ocr_with_rapidocr(image: Image.Image) -> str:
-    """Run RapidOCR on a PIL Image with a hard timeout. Returns extracted text."""
+    """Run RapidOCR on a PIL Image with a hard timeout. Returns extracted text.
+
+    RapidOCR returns per-line results with bounding boxes. We reconstruct
+    spacing within each line using the word/character box x-coordinates so
+    that words don't run together (e.g. "431isorthogonalornot?" -> "431 is orthogonal or not?").
+    """
     if _rapidocr_engine is None:
         raise RuntimeError("RapidOCR engine not initialized")
 
@@ -79,8 +84,58 @@ def ocr_with_rapidocr(image: Image.Image) -> str:
         result, _ = _rapidocr_engine(image)
         if not result:
             return ""
-        lines = [line[1] for line in result if line and len(line) > 1]
-        return "\n".join(lines)
+        out_lines: list[str] = []
+        for line in result:
+            if not line or len(line) < 2:
+                continue
+            box = line[0]
+            text = line[1]
+            if not text:
+                continue
+            try:
+                xs = [p[0] for p in box]
+                x_min = min(xs)
+                x_max = max(xs)
+                ys = [p[1] for p in box]
+                y_min = min(ys)
+            except (TypeError, IndexError):
+                x_min, x_max, y_min = 0, 0, 0
+            out_lines.append((y_min, x_min, x_max, text))
+
+        if not out_lines:
+            return ""
+
+        # Sort by vertical position (top), then by horizontal (left).
+        out_lines.sort(key=lambda t: (t[0], t[1]))
+
+        # Group entries that belong to the same text line (within 10px vertically).
+        groups: list[list[tuple[int, int, str]]] = []
+        current_group: list[tuple[int, int, str]] = []
+        prev_y: int | None = None
+        for y_min, x_min, x_max, text in out_lines:
+            if prev_y is not None and abs(y_min - prev_y) > 10:
+                if current_group:
+                    groups.append(current_group)
+                current_group = []
+            current_group.append((x_min, x_max, text))
+            prev_y = y_min
+        if current_group:
+            groups.append(current_group)
+
+        # Within each line group, sort by x and insert spaces based on gaps.
+        final_lines: list[str] = []
+        for group in groups:
+            group.sort(key=lambda t: t[0])
+            parts: list[str] = []
+            prev_x_max: int | None = None
+            for x_min, x_max, text in group:
+                if prev_x_max is not None and x_min - prev_x_max > 12:
+                    parts.append(" ")
+                parts.append(text)
+                prev_x_max = x_max
+            final_lines.append("".join(parts))
+
+        return "\n".join(final_lines)
 
     return _run_with_timeout(_run, RAPIDOCR_TIMEOUT)
 
