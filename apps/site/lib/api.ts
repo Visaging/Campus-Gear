@@ -497,7 +497,7 @@ export async function getPortalSnapshot(token: string): Promise<PortalSnapshotRe
 // PYQ Oracle
 export type PyqCourseSummary = { id: string; name: string; code: string; papers: number; questions: number };
 export type PyqPaper = { id: string; title: string; year: number; exam_type: string; total_marks: number; question_count: number };
-export type PyqQuestion = { id: string; question_text: string; marks: number; year_seen: number; topic_name: string };
+export type PyqQuestion = { id: string; question_text: string; marks: number; year_seen: number; topic_name: string; out_of_syllabus?: boolean };
 export type PyqTopicInsight = {
   topic_id: string | null;
   topic_name: string;
@@ -523,6 +523,36 @@ export type PyqUploadInput = {
 };
 export type PyqUploadResult = { course_id: string; paper_id: string; questions_added: number; topics_created: number };
 export type PyqSyllabusResult = { course_id: string; syllabus_id: string; topics_created: number };
+export type PyqBatchResult = { course_id: string; syllabus_id: string; topics_created: number; papers_created: number; questions_added: number };
+
+export type BatchPaperInput = {
+  file_name: string;
+  content_type?: string;
+  data_base64: string;
+  title?: string;
+  year?: number;
+  exam_type?: string;
+};
+
+export function uploadPyqBatch(
+  token: string,
+  input: {
+    course_name: string;
+    course_code?: string;
+    papers: BatchPaperInput[];
+    year?: number;
+    exam_type?: string;
+    syllabus_file_name: string;
+    syllabus_content_type?: string;
+    syllabus_data_base64: string;
+  },
+) {
+  return apiRequest<PyqBatchResult>("/pyq/batch-upload", {
+    method: "POST",
+    token,
+    body: input,
+  });
+}
 
 export function listPyqCourses(token: string) {
   return apiRequest<{ courses: PyqCourseSummary[] }>("/pyq", { token });

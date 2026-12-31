@@ -19,7 +19,7 @@ use tower_http::cors::{Any, CorsLayer};
 /// Explicit allow-list of origins. Production Cloudflare Pages origin plus
 /// localhost for local development. No wildcard in production.
 const ALLOWED_ORIGINS: &[&str] = &
-    ["https://campus-gear.pages.dev", "http://localhost:3000"];
+    ["https://campus-gear.pages.dev", "http://localhost:3000", "http://localhost:3001"];
 
 mod auth;
 mod cal;
@@ -36,6 +36,7 @@ pub mod portal;
 mod profile;
 mod pyq;
 mod pyq_extract;
+mod pyq_match;
 mod quest;
 pub mod ratelimit;
 mod resume;
@@ -83,6 +84,7 @@ pub fn build_app_with_limits(
     let upload_routes = Router::new()
         .route("/pyq/upload-file", post(pyq::upload_file))
         .route("/pyq/syllabus-file", post(pyq::upload_syllabus_file))
+        .route("/pyq/batch-upload", post(pyq::batch_upload))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
 
     Router::new()

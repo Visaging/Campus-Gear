@@ -20,6 +20,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::llm::LLM;
+use crate::pyq_match::{match_questions, TopicMatch};
 use crate::auth::user_id_from_headers;
 use crate::db::DbPool;
 use crate::share::{validate_body, ApiError};
@@ -1113,4 +1114,357 @@ pub async fn generate_mock_paper(
         .collect();
 
     Ok(Json(MockPaperResponse { questions }))
+}
+
+/// POST /pyq/batch-upload — unified syllabus + multiple papers upload flow.
+///
+/// Creates/finds a course, parses the syllabus file into topics, then for each
+/// uploaded paper: extracts text, parses questions, AI-matches each question
+/// against the syllabus topics (with keyword fallback), inserts the paper
+/// (storing file_name/file_type) and its questions (storing topic match
+/// confidence + out_of_syllabus flag).
+pub async fn batch_upload(
+    State(db): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<BatchUploadRequest>,
+) -> Result<Json<BatchUploadResponse>, ApiError> {
+    let user_id = user_id_from_headers(&headers)
+        .map_err(|_| ApiError::unauthorized("missing or invalid Authorization token"))?;
+    validate_body(&req)?;
+
+    let course_name = req.course_name.trim().to_string();
+    if course_name.is_empty() {
+        return Err(ApiError::bad_request("course_name is required"));
+    }
+    if req.papers.is_empty() {
+        return Err(ApiError::bad_request("at least one paper is required"));
+    }
+    if req.syllabus_file_name.trim().is_empty() {
+        return Err(ApiError::bad_request("syllabus file is required"));
+    }
+
+    let year = if (1950..=2100).contains(&req.year) {
+        req.year
+    } else {
+        chrono::Utc::now().year()
+    };
+
+    // ── 1. Find or create the course ──────────────────────────────
+    let course_id = {
+        let mut rows = db
+            .query(
+                "SELECT id FROM courses WHERE user_id = ?1 AND name = ?2 COLLATE NOCASE LIMIT 1",
+                libsql::params![user_id.clone(), course_name.clone()],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to look up course", e))?;
+        match rows
+            .next()
+            .await
+            .map_err(|e| ApiError::internal("failed to read course row", e))?
+        {
+            Some(row) => row.get::<String>(0).unwrap_or_default(),
+            None => {
+                let id = Uuid::new_v4().to_string();
+                db.execute(
+                    "INSERT INTO courses (id, user_id, code, name) VALUES (?1, ?2, ?3, ?4)",
+                    libsql::params![
+                        id.clone(),
+                        user_id.clone(),
+                        req.course_code.trim().to_string(),
+                        course_name.clone()
+                    ],
+                )
+                .await
+                .map_err(|e| ApiError::internal("failed to insert course", e))?;
+                id
+            }
+        }
+    };
+
+    // ── 2. Find or create a syllabus for the course ───────────────
+    let syllabus_id = {
+        let mut rows = db
+            .query(
+                "SELECT id FROM syllabi WHERE course_id = ?1 LIMIT 1",
+                libsql::params![course_id.clone()],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to look up syllabus", e))?;
+        match rows
+            .next()
+            .await
+            .map_err(|e| ApiError::internal("failed to read syllabus row", e))?
+        {
+            Some(row) => row.get::<String>(0).unwrap_or_default(),
+            None => {
+                let id = Uuid::new_v4().to_string();
+                db.execute(
+                    "INSERT INTO syllabi (id, course_id, unit_name, unit_order) VALUES (?1, ?2, 'General', 0)",
+                    libsql::params![id.clone(), course_id.clone()],
+                )
+                .await
+                .map_err(|e| ApiError::internal("failed to insert syllabus", e))?;
+                id
+            }
+        }
+    };
+
+    // ── 3. Parse syllabus file into topics ────────────────────────
+    let (bytes, kind) = crate::pyq_extract::decode_and_validate_upload(
+        &req.syllabus_file_name,
+        &req.syllabus_content_type,
+        &req.syllabus_data_base64,
+    )
+    .map_err(ApiError::bad_request)?;
+    let syllabus_text = crate::pyq_extract::extract_text_from_upload(&bytes, kind)
+        .await
+        .map_err(ApiError::unprocessable)?;
+    let parsed_topics = crate::pyq_extract::parse_syllabus_text(&syllabus_text);
+    if parsed_topics.is_empty() {
+        return Err(ApiError::unprocessable(
+            "No syllabus topics could be detected in the syllabus file.",
+        ));
+    }
+
+    // Collect syllabus topic names (preserve order; dedupe case-insensitively).
+    let mut topic_names: Vec<String> = Vec::new();
+    let mut seen_lower: HashMap<String, ()> = HashMap::new();
+    let mut topics_created = 0usize;
+    for t in &parsed_topics {
+        let name = t.name.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let key = name.to_ascii_lowercase();
+        if seen_lower.contains_key(&key) {
+            continue;
+        }
+        seen_lower.insert(key, ());
+        // Upsert topic row.
+        let mut rows = db
+            .query(
+                "SELECT id FROM topics WHERE syllabus_id = ?1 AND name = ?2 COLLATE NOCASE LIMIT 1",
+                libsql::params![syllabus_id.clone(), name.clone()],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to look up topic", e))?;
+        let topic_exists = rows
+            .next()
+            .await
+            .map_err(|e| ApiError::internal("failed to read topic row", e))?
+            .is_some();
+        if !topic_exists {
+            let id = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO topics (id, syllabus_id, name, pyq_count) VALUES (?1, ?2, ?3, 0)",
+                libsql::params![id.clone(), syllabus_id.clone(), name.clone()],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to insert topic", e))?;
+            topics_created += 1;
+        }
+        topic_names.push(name);
+    }
+
+    // ── 4. Build the LLM once (sequential matching to stay within free tier) ──
+    let llm = LLM::from_env();
+
+    // ── 5. Process each paper ─────────────────────────────────────
+    let mut papers_created = 0usize;
+    let mut questions_added = 0usize;
+
+    for paper in &req.papers {
+        let file_name = paper.file_name.trim().to_string();
+        if file_name.is_empty() {
+            continue;
+        }
+
+        let (bytes, kind) = crate::pyq_extract::decode_and_validate_upload(
+            &file_name,
+            &paper.content_type,
+            &paper.data_base64,
+        )
+        .map_err(ApiError::bad_request)?;
+        let extracted_text = crate::pyq_extract::extract_text_from_upload(&bytes, kind)
+            .await
+            .map_err(ApiError::unprocessable)?;
+        let parsed = crate::pyq_extract::parse_paper_text(&extracted_text, &topic_names);
+        if parsed.is_empty() {
+            continue; // skip papers with no detectable questions
+        }
+
+        let paper_title = if paper.title.trim().is_empty() {
+            file_name.clone()
+        } else {
+            paper.title.trim().to_string()
+        };
+        let paper_year = if (1950..=2100).contains(&paper.year) {
+            paper.year
+        } else {
+            year
+        };
+        let exam_type = if paper.exam_type.trim().is_empty() {
+            "final".to_string()
+        } else {
+            paper.exam_type.trim().to_string()
+        };
+
+        // Insert paper (with file_name/file_type columns from migration 010).
+        let paper_id = Uuid::new_v4().to_string();
+        let total_marks: i64 = parsed.iter().map(|q| q.marks as i64).sum();
+        db.execute(
+            "INSERT INTO pyq_papers (id, course_id, title, year, exam_type, total_marks, file_name, file_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            libsql::params![
+                paper_id.clone(),
+                course_id.clone(),
+                paper_title,
+                paper_year as i64,
+                exam_type,
+                total_marks,
+                file_name,
+                kind.mime().to_string(),
+            ],
+        )
+        .await
+        .map_err(|e| ApiError::internal("failed to insert paper", e))?;
+        papers_created += 1;
+
+        // AI-match each question against syllabus topics (sequential).
+        let question_texts: Vec<String> = parsed.iter().map(|q| q.question_text.clone()).collect();
+        let matches = match_questions(&llm, &question_texts, &topic_names).await;
+
+        // Insert questions with match confidence + out_of_syllabus flag.
+        for (i, q) in parsed.iter().enumerate() {
+            let qid = Uuid::new_v4().to_string();
+            let m = matches.get(i).cloned().unwrap_or_else(|| TopicMatch {
+                topic_name: "General".to_string(),
+                confidence: 0.3,
+                out_of_syllabus: false,
+            });
+            let topic_row = resolve_topic_id(&db, &syllabus_id, &m.topic_name).await;
+            let is_out = if m.out_of_syllabus { 1 } else { 0 };
+            db.execute(
+                "INSERT INTO questions (id, pyq_paper_id, topic_id, question_text, marks, year_seen, topic_match_confidence, out_of_syllabus) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                libsql::params![
+                    qid,
+                    paper_id.clone(),
+                    topic_row,
+                    q.question_text.trim().to_string(),
+                    q.marks as i64,
+                    paper_year as i64,
+                    m.confidence,
+                    is_out,
+                ],
+            )
+            .await
+            .map_err(|e| ApiError::internal("failed to insert question", e))?;
+            questions_added += 1;
+        }
+    }
+
+    if papers_created == 0 {
+        return Err(ApiError::unprocessable(
+            "No papers with detectable questions were uploaded.",
+        ));
+    }
+
+    // Refresh topic counts.
+    let _ = db
+        .execute(
+            "UPDATE topics SET pyq_count = (SELECT COUNT(*) FROM questions WHERE topic_id = topics.id) WHERE syllabus_id = ?1",
+            libsql::params![syllabus_id.clone()],
+        )
+        .await;
+
+    Ok(Json(BatchUploadResponse {
+        course_id,
+        syllabus_id,
+        topics_created,
+        papers_created,
+        questions_added,
+    }))
+}
+
+/// Resolve an existing topic row under `syllabus_id` by name (case-insensitive),
+/// inserting it if missing. Returns the topic id (or None on DB failure).
+async fn resolve_topic_id(
+    db: &DbPool,
+    syllabus_id: &str,
+    topic_name: &str,
+) -> Option<String> {
+    let name = topic_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut rows = db
+        .query(
+            "SELECT id FROM topics WHERE syllabus_id = ?1 AND name = ?2 COLLATE NOCASE LIMIT 1",
+            libsql::params![syllabus_id.to_string(), name.to_string()],
+        )
+        .await
+        .ok()?;
+    let row = rows.next().await.ok()??;
+    let id: Option<String> = row.get::<String>(0).ok();
+    if id.is_some() {
+        return id;
+    }
+    // Insert the matched (possibly new) topic so count refreshes work.
+    let id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO topics (id, syllabus_id, name, pyq_count) VALUES (?1, ?2, ?3, 0)",
+        libsql::params![id.clone(), syllabus_id.to_string(), name.to_string()],
+    )
+    .await
+    .ok()?;
+    Some(id)
+}
+
+/// Batch-upload request / response types.
+
+#[derive(Deserialize, Validate)]
+pub struct BatchUploadRequest {
+    #[validate(length(min = 1, max = 120, message = "course_name is required (max 120 characters)"))]
+    pub course_name: String,
+    #[serde(default)]
+    #[validate(length(max = 32, message = "course_code must be at most 32 characters"))]
+    pub course_code: String,
+    #[validate(length(min = 1, message = "at least one paper is required"))]
+    pub papers: Vec<BatchPaper>,
+    #[serde(default)]
+    pub year: i32,
+    #[serde(default)]
+    #[validate(length(max = 40, message = "exam_type must be at most 40 characters"))]
+    pub exam_type: String,
+    #[validate(length(min = 1, max = 200, message = "syllabus file_name is required"))]
+    pub syllabus_file_name: String,
+    #[serde(default)]
+    pub syllabus_content_type: String,
+    pub syllabus_data_base64: String,
+}
+
+#[derive(Deserialize, Serialize, Validate)]
+pub struct BatchPaper {
+    #[validate(length(min = 1, max = 200, message = "paper file_name is required"))]
+    pub file_name: String,
+    #[serde(default)]
+    pub content_type: String,
+    pub data_base64: String,
+    #[serde(default)]
+    #[validate(length(max = 200, message = "title must be at most 200 characters"))]
+    pub title: String,
+    #[serde(default)]
+    pub year: i32,
+    #[serde(default)]
+    #[validate(length(max = 40, message = "exam_type must be at most 40 characters"))]
+    pub exam_type: String,
+}
+
+#[derive(Serialize)]
+pub struct BatchUploadResponse {
+    pub course_id: String,
+    pub syllabus_id: String,
+    pub topics_created: usize,
+    pub papers_created: usize,
+    pub questions_added: usize,
 }

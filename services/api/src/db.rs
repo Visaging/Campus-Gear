@@ -36,6 +36,10 @@ const MIGRATION_008: &str = include_str!("../migrations/008_shellquest_generated
 /// Streak per-day check-in history (activity calendar).
 const MIGRATION_009: &str = include_str!("../migrations/009_streak_checkins.sql");
 
+/// PYQ batch upload — file metadata on pyq_papers; topic match confidence and
+/// out-of-syllabus flag on questions.
+const MIGRATION_010: &str = include_str!("../migrations/010_pyq_batch.sql");
+
 pub async fn connect() -> Result<DbPool, DbError> {
     let db_url = std::env::var("DATABASE_URL")
         .ok()
@@ -146,6 +150,7 @@ pub async fn connect_url(db_url: &str) -> Result<DbPool, DbError> {
     }
     conn.execute_batch(MIGRATION_008).await?;
     conn.execute_batch(MIGRATION_009).await?;
+    conn.execute_batch(MIGRATION_010).await?;
 
     tracing::info!(
         database_url = %redact_db_url(db_url),

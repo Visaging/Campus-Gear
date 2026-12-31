@@ -1,11 +1,29 @@
 "use client";
 
-// PYQ Oracle — add past exam papers, bookmark must-know questions,
-// and see topic likelihood from repeats + recency.
+// PYQ Oracle — unified syllabus + multi-paper upload flow, OCR extraction,
+// AI topic matching vs syllabus, collapsable "out of syllabus" question list,
+// and likelihood scoring. Bookmarks stay in localStorage.
 
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
+
+import {
+  getPyqCourse,
+  listPyqCourses,
+  uploadPyqBatch,
+  type PyqBatchResult,
+  type PyqCourseDetail,
+  type PyqCourseSummary,
+} from "@/lib/api";
+import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, messageFrom, type ModuleViewProps } from "./_ui";
 
 const BOOKMARKS_KEY = "campusgear_pyq_bookmarks";
+const MAX_CLIENT_UPLOAD_BYTES = 7 * 1024 * 1024;
 
 function bookmarksForCourse(courseId: string): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -29,19 +47,6 @@ function saveBookmarks(courseId: string, ids: Set<string>): void {
     // best-effort only
   }
 }
-import {
-  getPyqCourse,
-  listPyqCourses,
-  uploadPyq,
-  uploadPyqFile,
-  uploadPyqSyllabus,
-  uploadPyqSyllabusFile,
-  type PyqCourseDetail,
-  type PyqCourseSummary,
-} from "@/lib/api";
-import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, messageFrom, type ModuleViewProps } from "./_ui";
-
-const MAX_CLIENT_UPLOAD_BYTES = 7 * 1024 * 1024;
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -56,9 +61,23 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-type Draft = { question_text: string; marks: string; topic_name: string };
+type PaperDraft = {
+  file: File | null;
+  data_base64: string;
+  title: string;
+  year: string;
+  exam_type: string;
+  error: string | null;
+};
 
-const EMPTY_DRAFT: Draft = { question_text: "", marks: "10", topic_name: "" };
+const EMPTY_PAPER: PaperDraft = {
+  file: null,
+  data_base64: "",
+  title: "",
+  year: "",
+  exam_type: "final",
+  error: null,
+};
 
 export default function PyqOracle({ token, user }: ModuleViewProps) {
   const [courses, setCourses] = useState<PyqCourseSummary[]>([]);
@@ -70,22 +89,17 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  const [showForm, setShowForm] = useState(false);
-  const [showSyllabusForm, setShowSyllabusForm] = useState(false);
+  // Unified batch upload form state
+  const [showBatchForm, setShowBatchForm] = useState(false);
   const [courseName, setCourseName] = useState("");
   const [courseCode, setCourseCode] = useState("");
-  const [year, setYear] = useState("");
-  const [examType, setExamType] = useState("final");
-  const [drafts, setDrafts] = useState<Draft[]>([{ ...EMPTY_DRAFT }]);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [syllabusFile, setSyllabusFile] = useState<File | null>(null);
+  const [syllabusData, setSyllabusData] = useState<string>("");
+  const [syllabusFileError, setSyllabusFileError] = useState<string | null>(null);
+  const [papers, setPapers] = useState<PaperDraft[]>([{ ...EMPTY_PAPER }]);
+  const [batchSaving, setBatchSaving] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [uploadingFile, setUploadingFile] = useState(false);
-  const [syllabusCourse, setSyllabusCourse] = useState("");
-  const [syllabusCode, setSyllabusCode] = useState("");
-  const [syllabusText, setSyllabusText] = useState("");
-  const [syllabusSaving, setSyllabusSaving] = useState(false);
-  const [syllabusError, setSyllabusError] = useState<string | null>(null);
 
   const loadCourses = useCallback(async () => {
     setLoading(true);
@@ -132,170 +146,32 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
     [bookmarked, detail],
   );
 
-  const resetForm = useCallback(() => {
+  const resetBatchForm = useCallback(() => {
     setCourseName("");
     setCourseCode("");
-    setYear("");
-    setExamType("final");
-    setDrafts([{ ...EMPTY_DRAFT }]);
-    setFormError(null);
+    setSyllabusFile(null);
+    setSyllabusData("");
+    setSyllabusFileError(null);
+    setPapers([{ ...EMPTY_PAPER }]);
+    setBatchError(null);
   }, []);
 
-  const updateDraft = (index: number, patch: Partial<Draft>) => {
-    setDrafts((prev) => prev.map((d, i) => (i === index ? { ...d, ...patch } : d)));
-  };
+  const addPaper = useCallback(() => {
+    setPapers((prev) => [...prev, { ...EMPTY_PAPER }]);
+  }, []);
 
-  const handleUpload = useCallback(
-    async (event: FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      if (saving) return;
-      const name = courseName.trim();
-      if (!name) {
-        setFormError("Enter the course name.");
-        return;
-      }
-      const yearNumber = Number.parseInt(year.trim(), 10);
-      if (!Number.isFinite(yearNumber) || yearNumber < 1990 || yearNumber > 2100) {
-        setFormError("Enter a valid exam year — e.g. 2024.");
-        return;
-      }
-      const filled = drafts.filter((d) => d.question_text.trim().length > 0);
-      if (filled.length === 0) {
-        setFormError("Add at least one question.");
-        return;
-      }
-      const questions: { question_text: string; marks: number; topic_name: string }[] = [];
-      for (const draft of filled) {
-        const marks = Number.parseInt(draft.marks.trim(), 10);
-        if (!Number.isFinite(marks) || marks <= 0) {
-          setFormError("Each question needs positive marks.");
-          return;
-        }
-        const topic = draft.topic_name.trim();
-        if (!topic) {
-          setFormError("Give every question a topic name.");
-          return;
-        }
-        questions.push({ question_text: draft.question_text.trim(), marks, topic_name: topic });
-      }
+  const removePaper = useCallback((index: number) => {
+    setPapers((prev) => prev.filter((_, i) => i !== index));
+    if (papers.length === 1) {
+      setPapers([{ ...EMPTY_PAPER }]);
+    }
+  }, [papers.length]);
 
-      setSaving(true);
-      setFormError(null);
-      setNotice(null);
-      try {
-        const res = await uploadPyq(token, {
-          course_name: name,
-          course_code: courseCode.trim() || undefined,
-          title: `${name} ${examType.trim() || "final"} ${yearNumber}`,
-          year: yearNumber,
-          exam_type: examType.trim() || "final",
-          questions,
-        });
-        setShowForm(false);
-        resetForm();
-        setNotice(
-          `Paper saved — ${res.questions_added} question${res.questions_added === 1 ? "" : "s"} added` +
-            (res.topics_created > 0 ? `, ${res.topics_created} new topic${res.topics_created === 1 ? "" : "s"} created.` : "."),
-        );
-        await loadCourses();
-        setDetail(null);
-        await openCourse(res.course_id);
-      } catch (err) {
-        setFormError(messageFrom(err, "Couldn't save that paper. Try again."));
-      } finally {
-        setSaving(false);
-      }
+  const updatePaperField = useCallback(
+    (index: number, patch: Partial<PaperDraft>) => {
+      setPapers((prev) => prev.map((d, i) => (i === index ? { ...d, ...patch } : d)));
     },
-    [courseCode, courseName, drafts, examType, loadCourses, openCourse, resetForm, saving, token, year],
-  );
-
-  const handlePaperFileChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      event.target.value = "";
-      if (!file) return;
-      const name = courseName.trim();
-      if (!name) {
-        setFormError("Enter the course name before uploading a paper file.");
-        return;
-      }
-      if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
-        setFormError("File exceeds the 7 MB limit.");
-        return;
-      }
-      setUploadingFile(true);
-      setFormError(null);
-      setNotice(null);
-      try {
-        const data_base64 = await fileToBase64(file);
-        const yearNumber = Number.parseInt(year.trim(), 10);
-        const res = await uploadPyqFile(token, {
-          course_name: name,
-          course_code: courseCode.trim() || undefined,
-          title: file.name,
-          year: Number.isFinite(yearNumber) && yearNumber >= 1990 && yearNumber <= 2100 ? yearNumber : undefined,
-          exam_type: examType.trim() || "final",
-          file_name: file.name,
-          content_type: file.type || undefined,
-          data_base64,
-        });
-        setShowForm(false);
-        resetForm();
-        setNotice(
-          `Extracted ${res.questions_added} question${res.questions_added === 1 ? "" : "s"} from ${file.name}` +
-            (res.topics_created > 0 ? `, ${res.topics_created} new topic${res.topics_created === 1 ? "" : "s"} created.` : "."),
-        );
-        await loadCourses();
-        setDetail(null);
-        await openCourse(res.course_id);
-      } catch (err) {
-        setFormError(messageFrom(err, "Couldn't extract questions from that file."));
-      } finally {
-        setUploadingFile(false);
-      }
-    },
-    [courseCode, courseName, examType, loadCourses, openCourse, resetForm, token, year],
-  );
-
-  const handleSyllabusSubmit = useCallback(
-    async (event: FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      if (syllabusSaving) return;
-      const name = syllabusCourse.trim();
-      if (!name) {
-        setSyllabusError("Enter the course name.");
-        return;
-      }
-      const topics = syllabusText
-        .split(/[\n,;•|]+/)
-        .map((t) => t.replace(/^[-*\s]+/, "").trim())
-        .filter((t) => t.length >= 2)
-        .map((name, i) => ({ name, unit_order: i + 1 }));
-      if (topics.length === 0) {
-        setSyllabusError("Add at least one syllabus topic or upload a syllabus file.");
-        return;
-      }
-      setSyllabusSaving(true);
-      setSyllabusError(null);
-      setNotice(null);
-      try {
-        const res = await uploadPyqSyllabus(token, {
-          course_name: name,
-          course_code: syllabusCode.trim() || undefined,
-          topics,
-        });
-        setShowSyllabusForm(false);
-        setSyllabusText("");
-        setNotice(`Syllabus saved — ${res.topics_created} topic${res.topics_created === 1 ? "" : "s"} mapped.`);
-        await loadCourses();
-        await openCourse(res.course_id);
-      } catch (err) {
-        setSyllabusError(messageFrom(err, "Couldn't save that syllabus."));
-      } finally {
-        setSyllabusSaving(false);
-      }
-    },
-    [loadCourses, openCourse, syllabusCode, syllabusCourse, syllabusSaving, syllabusText, token],
+    [],
   );
 
   const handleSyllabusFileChange = useCallback(
@@ -303,39 +179,123 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
       const file = event.target.files?.[0];
       event.target.value = "";
       if (!file) return;
-      const name = syllabusCourse.trim();
-      if (!name) {
-        setSyllabusError("Enter the course name before uploading a syllabus file.");
-        return;
-      }
       if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
-        setSyllabusError("File exceeds the 7 MB limit.");
+        setSyllabusFileError("File exceeds the 7 MB limit.");
+        setSyllabusFile(null);
+        setSyllabusData("");
         return;
       }
-      setSyllabusSaving(true);
-      setSyllabusError(null);
-      setNotice(null);
+      setSyllabusFile(file);
+      setSyllabusFileError(null);
       try {
         const data_base64 = await fileToBase64(file);
-        const res = await uploadPyqSyllabusFile(token, {
-          course_name: name,
-          course_code: syllabusCode.trim() || undefined,
-          file_name: file.name,
-          content_type: file.type || undefined,
-          data_base64,
-        });
-        setShowSyllabusForm(false);
-        setSyllabusText("");
-        setNotice(`Syllabus parsed from ${file.name} — ${res.topics_created} topic${res.topics_created === 1 ? "" : "s"} added.`);
-        await loadCourses();
-        await openCourse(res.course_id);
-      } catch (err) {
-        setSyllabusError(messageFrom(err, "Couldn't parse that syllabus file."));
-      } finally {
-        setSyllabusSaving(false);
+        setSyllabusData(data_base64);
+      } catch {
+        setSyllabusFileError("Couldn't read that file.");
       }
     },
-    [loadCourses, openCourse, syllabusCode, syllabusCourse, token],
+    [],
+  );
+
+  const handlePaperFileChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>, index: number) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+        updatePaperField(index, { error: "File exceeds the 7 MB limit.", file: null, data_base64: "" });
+        return;
+      }
+      try {
+        const data_base64 = await fileToBase64(file);
+        updatePaperField(index, {
+          file,
+          data_base64,
+          error: null,
+          title: file.name || "",
+        });
+      } catch {
+        updatePaperField(index, { error: "Couldn't read that file.", file: null, data_base64: "" });
+      }
+    },
+    [updatePaperField],
+  );
+
+  const handleBatchSubmit = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (batchSaving) return;
+
+      const name = courseName.trim();
+      if (!name) {
+        setBatchError("Enter the course name.");
+        return;
+      }
+      if (!syllabusFile) {
+        setBatchError("Upload a syllabus file (PDF, image, or text).");
+        return;
+      }
+      if (!syllabusData) {
+        setBatchError("Syllabus file could not be read.");
+        return;
+      }
+
+      const validPapers = papers.filter((p) => p.file && p.data_base64);
+      if (validPapers.length === 0) {
+        setBatchError("Upload at least one paper file.");
+        return;
+      }
+
+      setBatchSaving(true);
+      setBatchError(null);
+      setNotice(null);
+      try {
+        const res = await uploadPyqBatch(token, {
+          course_name: name,
+          course_code: courseCode.trim() || undefined,
+          papers: validPapers.map((p) => ({
+            file_name: p.file!.name,
+            content_type: p.file!.type || undefined,
+            data_base64: p.data_base64,
+            title: p.title.trim() || p.file!.name,
+            year: Number(p.year.trim()) || undefined,
+            exam_type: p.exam_type.trim() || "final",
+          })),
+          year: undefined,
+          syllabus_file_name: syllabusFile.name,
+          syllabus_content_type: syllabusFile.type || undefined,
+          syllabus_data_base64: syllabusData,
+        });
+
+        setShowBatchForm(false);
+        resetBatchForm();
+        setNotice(
+          `Batch upload complete — ${res.papers_created} paper${res.papers_created === 1 ? "" : "s"}` +
+            `, ${res.questions_added} question${res.questions_added === 1 ? "" : "s"}` +
+            (res.topics_created > 0 ? `, ${res.topics_created} new topic${res.topics_created === 1 ? "" : "s"}` : "") +
+            ".",
+        );
+        await loadCourses();
+        setDetail(null);
+        await openCourse(res.course_id);
+      } catch (err) {
+        setBatchError(messageFrom(err, "Batch upload failed. Try again."));
+      } finally {
+        setBatchSaving(false);
+      }
+    },
+    [
+      batchSaving,
+      courseCode,
+      courseName,
+      loadCourses,
+      openCourse,
+      papers,
+      resetBatchForm,
+      syllabusData,
+      syllabusFile,
+      token,
+    ],
   );
 
   if (loading) return <Loading label="Loading your PYQ library…" />;
@@ -357,6 +317,14 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
     const shareRef = detail.papers[0]?.id ?? detail.course.id;
     const shownQuestions = detail.questions.slice(0, 20);
     const remaining = detail.questions.length - shownQuestions.length;
+
+    const outOfSyllabusQuestions = detail.questions.filter(
+      (q) => q.out_of_syllabus,
+    );
+    const syllabusQuestions = detail.questions.filter(
+      (q) => !q.out_of_syllabus,
+    );
+
     return (
       <div className="mod-stack">
         <div className="mod-actions">
@@ -374,7 +342,10 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
 
         {detailError ? <ErrorNote message={detailError} /> : null}
 
-        <Panel title={detail.course.name} subtitle={`${detail.course.code || "—"} · ${detail.papers.length} paper${detail.papers.length === 1 ? "" : "s"} · ${detail.questions.length} question${detail.questions.length === 1 ? "" : "s"}`}>
+        <Panel
+          title={detail.course.name}
+          subtitle={`${detail.course.code || "—"} · ${detail.papers.length} paper${detail.papers.length === 1 ? "" : "s"} · ${detail.questions.length} question${detail.questions.length === 1 ? "" : "s"}`}
+        >
           <h3 className="mod-subhead">Topic likelihood</h3>
           {detail.topics.length === 0 ? (
             <EmptyBlock title="No topics tagged yet." />
@@ -429,11 +400,51 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
         </Panel>
 
         <Panel title="Questions">
-          {shownQuestions.length === 0 ? (
-            <p className="muted">No questions yet.</p>
+          {syllabusQuestions.length === 0 ? (
+            <p className="muted">No syllabus-tagged questions yet.</p>
           ) : (
             <ol className="mod-list mod-numbered">
-              {shownQuestions.map((question) => (
+              {shownQuestions
+                .filter((q) => !q.out_of_syllabus)
+                .map((question) => (
+                  <li key={question.id} className="card panel-print mod-item">
+                    <div className="mod-item-head">
+                      <p className="mod-item-text">{question.question_text}</p>
+                      <button
+                        type="button"
+                        className={`btn-ghost bookmark-btn ${bookmarked.has(question.id) ? "bookmark-on" : ""}`}
+                        aria-label={bookmarked.has(question.id) ? "Remove bookmark" : "Bookmark question"}
+                        onClick={() => toggleBookmark(question.id)}
+                        aria-pressed={bookmarked.has(question.id)}
+                      >
+                        ★
+                      </button>
+                    </div>
+                    <p className="mod-panel-sub">
+                      {question.year_seen} · {question.marks} marks · {question.topic_name}
+                    </p>
+                  </li>
+                ))}
+            </ol>
+          )}
+          {syllabusQuestions.length > shownQuestions.length ? (
+            <p className="muted">…and more syllabus-tagged questions</p>
+          ) : null}
+        </Panel>
+
+        {/* Out-of-syllabus questions — collapsable */}
+        {outOfSyllabusQuestions.length > 0 ? (
+          <details className="panel panel-print mod-item" open={false}>
+            <summary className="mod-item-head">
+              <h3 className="mod-item-title">Out of syllabus</h3>
+              <span className="badge">{outOfSyllabusQuestions.length}</span>
+            </summary>
+            <p className="mod-panel-sub">
+              These questions did not match any syllabus topic. Review them separately — they
+              are less likely to appear based on your syllabus coverage.
+            </p>
+            <ol className="mod-list mod-numbered">
+              {outOfSyllabusQuestions.map((question) => (
                 <li key={question.id} className="card panel-print mod-item">
                   <div className="mod-item-head">
                     <p className="mod-item-text">{question.question_text}</p>
@@ -453,30 +464,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                 </li>
               ))}
             </ol>
-          )}
-          {remaining > 0 ? <p className="muted">…and {remaining} more</p> : null}
-        </Panel>
-
-        {/* Likely-to-appear questions: topics with likelihood >= 60 */}
-        {detail.topics.length > 0 ? (
-          <Panel title="Likely to appear" subtitle="Topics with PYQ likelihood above 60% — prioritize these.">
-            <ul className="mod-list">
-              {detail.topics
-                .filter((t) => t.likelihood >= 60)
-                .sort((a, b) => b.likelihood - a.likelihood)
-                .map((topic) => (
-                  <li key={topic.topic_name} className="card panel-print mod-item">
-                    <div className="mod-item-head">
-                      <h3 className="mod-item-title">{topic.topic_name}</h3>
-                      <span className="badge">{Math.round(topic.likelihood)}% likely</span>
-                    </div>
-                    <p className="mod-panel-sub">
-                      {topic.question_count} Qs · {topic.total_marks} marks · {topic.syllabus_covered ? "In syllabus" : "Extra topic"}
-                    </p>
-                  </li>
-                ))}
-            </ul>
-          </Panel>
+          </details>
         ) : null}
 
         <ShareBlock shareType="mock_paper" refId={shareRef} ownerId={user.id} label="Share mock paper" />
@@ -497,115 +485,29 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
           <div className="mod-actions" style={{ marginTop: 0 }}>
             <button
               type="button"
-              className={showSyllabusForm ? "btn-ghost" : "btn-outline"}
+              className={showBatchForm ? "btn-ghost" : "btn-primary"}
               onClick={() => {
-                setShowSyllabusForm((prev) => !prev);
-                setShowForm(false);
-                setSyllabusError(null);
+                setShowBatchForm((prev) => !prev);
+                if (showBatchForm) resetBatchForm();
               }}
             >
-              {showSyllabusForm ? "Close syllabus" : "+ Upload syllabus"}
-            </button>
-            <button
-              type="button"
-              className={showForm ? "btn-ghost" : "btn-primary"}
-              onClick={() => {
-                setShowForm((prev) => !prev);
-                setShowSyllabusForm(false);
-                if (showForm) resetForm();
-              }}
-            >
-              {showForm ? "Close form" : "+ Add PYQ paper"}
+              {showBatchForm ? "Close upload" : "+ Upload syllabus + papers"}
             </button>
           </div>
         </div>
       </Panel>
 
-      {showSyllabusForm ? (
-        <Panel title="Upload syllabus" subtitle="Upload a PDF, image, or text syllabus — or paste topics to tag PYQs against your syllabus.">
-          <form onSubmit={handleSyllabusSubmit} noValidate>
+      {showBatchForm ? (
+        <Panel
+          title="Upload syllabus + papers"
+          subtitle="Upload one syllabus file and multiple past-paper files in one go. Questions are matched to your syllabus topics automatically."
+        >
+          <form onSubmit={handleBatchSubmit} noValidate>
             <div className="mod-field-row">
               <div className="field">
-                <label className="field-label" htmlFor="syl-course-name">
-                  Course name
-                </label>
+                <label className="field-label" htmlFor="batch-course-name">Course name</label>
                 <input
-                  id="syl-course-name"
-                  className="input"
-                  type="text"
-                  placeholder="e.g. Operating Systems"
-                  value={syllabusCourse}
-                  onChange={(e) => setSyllabusCourse(e.target.value)}
-                  maxLength={120}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="syl-course-code">
-                  Course code
-                </label>
-                <input
-                  id="syl-course-code"
-                  className="input"
-                  type="text"
-                  placeholder="CSE301"
-                  value={syllabusCode}
-                  onChange={(e) => setSyllabusCode(e.target.value)}
-                  maxLength={40}
-                />
-              </div>
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="syl-file">
-                Upload syllabus file (PDF, PNG, JPEG, WebP, TXT, MD — max 7 MB)
-              </label>
-              <input
-                id="syl-file"
-                className="input"
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,application/pdf,image/*,text/plain"
-                onChange={(e) => void handleSyllabusFileChange(e)}
-                disabled={syllabusSaving}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="syl-topics">
-                Or paste topics (comma or newline separated)
-              </label>
-              <textarea
-                id="syl-topics"
-                className="input"
-                rows={4}
-                placeholder={"CPU Scheduling, Deadlocks\nMemory Management, Paging"}
-                value={syllabusText}
-                onChange={(e) => setSyllabusText(e.target.value)}
-              />
-            </div>
-            <div aria-live="polite">
-              <ErrorNote message={syllabusError} />
-            </div>
-            <div className="mod-actions">
-              <button type="submit" className="btn-primary" disabled={syllabusSaving}>
-                {syllabusSaving ? "Saving…" : "Save syllabus"}
-              </button>
-              <button type="button" className="btn-ghost" onClick={() => setShowSyllabusForm(false)} disabled={syllabusSaving}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        </Panel>
-      ) : null}
-
-      {showForm ? (
-        <Panel title="Add a PYQ paper" subtitle="Upload a PDF, image, or text paper to auto-extract questions — or paste them manually below.">
-          <form onSubmit={handleUpload} noValidate>
-            <div className="mod-field-row">
-              <div className="field">
-                <label className="field-label" htmlFor="pyq-course-name">
-                  Course name
-                </label>
-                <input
-                  id="pyq-course-name"
+                  id="batch-course-name"
                   className="input"
                   type="text"
                   placeholder="e.g. Operating Systems"
@@ -616,11 +518,9 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                 />
               </div>
               <div className="field">
-                <label className="field-label" htmlFor="pyq-course-code">
-                  Course code
-                </label>
+                <label className="field-label" htmlFor="batch-course-code">Course code</label>
                 <input
-                  id="pyq-course-code"
+                  id="batch-course-code"
                   className="input"
                   type="text"
                   placeholder="CSE301"
@@ -630,110 +530,115 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                 />
               </div>
             </div>
-            <div className="mod-field-row">
-              <div className="field">
-                <label className="field-label" htmlFor="pyq-year">
-                  Year
-                </label>
-                <input
-                  id="pyq-year"
-                  className="input"
-                  type="number"
-                  inputMode="numeric"
-                  placeholder="2024"
-                  value={year}
-                  onChange={(e) => setYear(e.target.value)}
-                  min={1990}
-                  max={2100}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="pyq-exam-type">
-                  Exam type
-                </label>
-                <input
-                  id="pyq-exam-type"
-                  className="input"
-                  type="text"
-                  placeholder="final"
-                  value={examType}
-                  onChange={(e) => setExamType(e.target.value)}
-                  maxLength={40}
-                />
-              </div>
-            </div>
 
             <div className="field">
-              <label className="field-label" htmlFor="pyq-file-upload">
-                Quick import from file (PDF, PNG, JPEG, WebP, TXT, MD — max 7 MB)
+              <label className="field-label" htmlFor="batch-syllabus-file">
+                Syllabus file (PDF, PNG, JPEG, WebP, TXT, MD — max 7 MB) *
               </label>
               <input
-                id="pyq-file-upload"
+                id="batch-syllabus-file"
                 className="input"
                 type="file"
                 accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,application/pdf,image/*,text/plain"
-                onChange={(e) => void handlePaperFileChange(e)}
-                disabled={uploadingFile || saving}
+                onChange={(e) => void handleSyllabusFileChange(e)}
+                disabled={batchSaving}
+                required
               />
-              {uploadingFile ? <p className="mod-panel-sub">Extracting questions from file…</p> : null}
+              {syllabusFile && (
+                <p className="mod-panel-sub">
+                  {syllabusFile.name} · {(syllabusFile.size / 1024).toFixed(1)} KB
+                </p>
+              )}
+              <div aria-live="polite">
+                <ErrorNote message={syllabusFileError} />
+              </div>
             </div>
 
-            <h3 className="mod-subhead">Questions</h3>
+            <h3 className="mod-subhead">Past-paper files</h3>
+            <p className="mod-panel-sub">
+              Upload one or more past-paper files. Each file is parsed for questions and
+              matched to your syllabus topics.
+            </p>
             <ul className="mod-list">
-              {drafts.map((draft, index) => (
+              {papers.map((paper, index) => (
                 <li key={index} className="card panel-print mod-item">
                   <div className="field">
-                    <label className="field-label" htmlFor={`pyq-q-${index}`}>
-                      Question {index + 1}
+                    <label className="field-label" htmlFor={`batch-paper-${index}`}>
+                      Paper {index + 1} file *
                     </label>
-                    <textarea
-                      id={`pyq-q-${index}`}
+                    <input
+                      id={`batch-paper-${index}`}
                       className="input"
-                      rows={2}
-                      placeholder="Question text"
-                      value={draft.question_text}
-                      onChange={(e) => updateDraft(index, { question_text: e.target.value })}
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,application/pdf,image/*,text/plain"
+                      onChange={(e) => void handlePaperFileChange(e, index)}
+                      disabled={batchSaving}
                     />
+                    {paper.file && (
+                      <p className="mod-panel-sub">
+                        {paper.file.name} · {(paper.file.size / 1024).toFixed(1)} KB
+                      </p>
+                    )}
+                    {paper.error && <ErrorNote message={paper.error} />}
                   </div>
                   <div className="mod-field-row">
                     <div className="field">
-                      <label className="field-label" htmlFor={`pyq-m-${index}`}>
-                        Marks
+                      <label className="field-label" htmlFor={`batch-paper-title-${index}`}>
+                        Title (optional)
                       </label>
                       <input
-                        id={`pyq-m-${index}`}
+                        id={`batch-paper-title-${index}`}
                         className="input"
-                        type="number"
-                        inputMode="numeric"
-                        placeholder="10"
-                        value={draft.marks}
-                        onChange={(e) => updateDraft(index, { marks: e.target.value })}
-                        min={1}
+                        type="text"
+                        placeholder={paper.file?.name || "untitled"}
+                        value={paper.title}
+                        onChange={(e) => updatePaperField(index, { title: e.target.value })}
+                        disabled={batchSaving}
+                        maxLength={200}
                       />
                     </div>
                     <div className="field">
-                      <label className="field-label" htmlFor={`pyq-t-${index}`}>
-                        Topic
+                      <label className="field-label" htmlFor={`batch-paper-year-${index}`}>
+                        Year (optional)
                       </label>
                       <input
-                        id={`pyq-t-${index}`}
+                        id={`batch-paper-year-${index}`}
+                        className="input"
+                        type="number"
+                        inputMode="numeric"
+                        placeholder="2024"
+                        value={paper.year}
+                        onChange={(e) => updatePaperField(index, { year: e.target.value })}
+                        disabled={batchSaving}
+                        min={1950}
+                        max={2100}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor={`batch-paper-exam-${index}`}>
+                        Exam type
+                      </label>
+                      <input
+                        id={`batch-paper-exam-${index}`}
                         className="input"
                         type="text"
-                        placeholder="e.g. Scheduling"
-                        value={draft.topic_name}
-                        onChange={(e) => updateDraft(index, { topic_name: e.target.value })}
+                        placeholder="final"
+                        value={paper.exam_type}
+                        onChange={(e) => updatePaperField(index, { exam_type: e.target.value })}
+                        disabled={batchSaving}
+                        maxLength={40}
                       />
                     </div>
                   </div>
-                  {drafts.length > 1 ? (
+                  {papers.length > 1 ? (
                     <div className="mod-actions">
                       <button
                         type="button"
                         className="btn-ghost"
-                        onClick={() => setDrafts((prev) => prev.filter((_, i) => i !== index))}
+                        onClick={() => removePaper(index)}
+                        disabled={batchSaving}
                       >
-                        Remove
+                        Remove paper
                       </button>
                     </div>
                   ) : null}
@@ -745,34 +650,35 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
               <button
                 type="button"
                 className="btn-outline"
-                onClick={() => setDrafts((prev) => [...prev, { ...EMPTY_DRAFT }])}
+                onClick={addPaper}
+                disabled={batchSaving}
               >
-                + Add another question
+                + Add another paper
               </button>
             </div>
 
             <div aria-live="polite">
-              <ErrorNote message={formError} />
+              <ErrorNote message={batchError} />
             </div>
 
             <div className="mod-actions">
-              <button type="submit" className="btn-primary" disabled={saving}>
-                {saving ? (
+              <button type="submit" className="btn-primary" disabled={batchSaving}>
+                {batchSaving ? (
                   <>
-                    <span className="spinner" aria-hidden="true" /> Saving…
+                    <span className="spinner" aria-hidden="true" /> Uploading…
                   </>
                 ) : (
-                  "Upload paper"
+                  "Upload syllabus + papers"
                 )}
               </button>
               <button
                 type="button"
                 className="btn-ghost"
                 onClick={() => {
-                  setShowForm(false);
-                  resetForm();
+                  setShowBatchForm(false);
+                  resetBatchForm();
                 }}
-                disabled={saving}
+                disabled={batchSaving}
               >
                 Cancel
               </button>
@@ -784,7 +690,10 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
       {courses.length === 0 ? (
         <Panel>
           <EmptyBlock icon="📚" title="No PYQ papers yet">
-            <p>Add your first past exam paper — topic likelihood starts building as soon as one paper is in.</p>
+            <p>
+              Add your first past exam paper — topic likelihood starts building as soon as one
+              paper is in. Use "Upload syllabus + papers" to get started in one step.
+            </p>
           </EmptyBlock>
         </Panel>
       ) : (
@@ -795,8 +704,8 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                 <div>
                   <h3 className="mod-item-title">{course.name}</h3>
                   <p className="mod-panel-sub">
-                    {course.code || "—"} · {course.papers} paper{course.papers === 1 ? "" : "s"} · {course.questions} question
-                    {course.questions === 1 ? "" : "s"}
+                    {course.code || "—"} · {course.papers} paper{course.papers === 1 ? "" : "s"} ·
+                    {course.questions} question{course.questions === 1 ? "" : "s"}
                   </p>
                 </div>
                 <button
