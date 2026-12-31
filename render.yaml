@@ -20,8 +20,9 @@
 #                       module endpoints when set (https://openrouter.ai/).
 #                       Fixed in code to a free-model fallback chain:
 #                       particle-ai/particle-1:free → openrouter/free.
-#   GEMINI_API_KEY      Gemini fallback for AI modules + PYQ OCR vision (preferred
-#                       OCR engine for uploaded photos when set)
+#   GEMINI_API_KEY      Gemini fallback for AI modules + PYQ OCR vision (last
+#                       resort for images: local OCR runs first, Gemini is
+#                       only called when Tesseract and ocrs both fail)
 #   GEMINI_MODEL        optional override; default is a fallback chain tried in
 #                       order: gemini-3.5-flash-lite → gemini-3.8-flash →
 #                       gemini-3.6-flash → gemini-flash-latest (retired models

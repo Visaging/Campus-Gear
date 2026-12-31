@@ -1,10 +1,10 @@
 //! Safe local extraction & deterministic parsing for PYQ and syllabus uploads.
 //!
 //! Enforces strict size and magic-byte validation, extracts text via pure-Rust
-//! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), optional system `tesseract`
-//! + local `ocrs`/`rten` models (PNG/JPEG/WebP), and Gemini vision (when
-//! `GEMINI_API_KEY` is configured) which is preferred for photos because it is
-//! far more accurate on phone-camera exam papers than local OCR engines.
+//! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), local OCR first for images
+//! (`tesseract` CLI if installed, then `ocrs`/`rten` models), and finally Gemini
+//! vision as a last resort when `GEMINI_API_KEY` is set — local OCR runs first
+//! so the free-tier Gemini quota is only spent when nothing local worked.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -133,19 +133,8 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
         img if img.is_image() => {
             let mut errors: Vec<String> = Vec::new();
 
-            // 1. Gemini vision first when configured — dramatically better
-            //    than local OCR on phone photos of exam papers.
-            if !std::env::var("GEMINI_API_KEY").unwrap_or_default().trim().is_empty() {
-                match extract_with_gemini_bytes(bytes, img.mime()).await {
-                    Ok(text) if !text.trim().is_empty() => return Ok(text),
-                    Ok(_) => errors.push("gemini: returned empty text".to_string()),
-                    Err(e) => errors.push(format!("gemini: {e}")),
-                }
-            } else {
-                errors.push("gemini: GEMINI_API_KEY not set".to_string());
-            }
-
-            // 2. Local fallback: Tesseract CLI (if installed) → ocrs models.
+            // 1. Local OCR first — offline and free: Tesseract CLI → ocrs models.
+            //    Gemini is a free tier, so it is only called if this fails.
             let owned = bytes.to_vec();
             let local = tokio::task::spawn_blocking(move || extract_image_local(&owned)).await;
             match local {
@@ -158,6 +147,17 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
                 }
                 Ok(Err(e)) => errors.push(format!("local OCR: {e}")),
                 Err(_) => errors.push("local OCR: task failed".to_string()),
+            }
+
+            // 2. Gemini vision as the last resort, only when configured.
+            if !std::env::var("GEMINI_API_KEY").unwrap_or_default().trim().is_empty() {
+                match extract_with_gemini_bytes(bytes, img.mime()).await {
+                    Ok(text) if !text.trim().is_empty() => return Ok(text),
+                    Ok(_) => errors.push("gemini: returned empty text".to_string()),
+                    Err(e) => errors.push(format!("gemini: {e}")),
+                }
+            } else {
+                errors.push("gemini: GEMINI_API_KEY not set".to_string());
             }
 
             Err(format!(
@@ -195,33 +195,66 @@ fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
 
 /// Best-effort Tesseract pass. Works when the `tesseract` binary is installed
 /// (e.g. `apt-get install tesseract-ocr` in the Docker image). Tesseract is
-/// noticeably more robust than ocrs on photos of printed papers.
+/// noticeably more robust than ocrs on photos of printed papers, so it is the
+/// primary local engine.
 fn extract_image_with_tesseract(bytes: &[u8]) -> Result<String, String> {
-    let ext = match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => "png",
-        Ok(image::ImageFormat::WebP) => "webp",
-        _ => "jpg",
-    };
+    // Preprocess before OCR: grayscale + upscale small images (screenshots,
+    // low-res photos). Both noticeably improve Tesseract accuracy.
+    let img = image::load_from_memory(bytes).map_err(|e| format!("cannot decode image: {e}"))?;
+    let mut gray = img.to_luma8();
+    if gray.width() < 1600 && gray.height() < 1600 {
+        gray = image::imageops::resize(
+            &gray,
+            gray.width() * 2,
+            gray.height() * 2,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("campusgear-ocr-{}-{}.{}", std::process::id(), stamp, ext));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("temp file write failed: {e}"))?;
-    let output = std::process::Command::new("tesseract")
-        .arg(&tmp)
-        .arg("stdout")
-        .arg("-l")
-        .arg("eng")
-        .output();
-    let _ = std::fs::remove_file(&tmp);
-    let output = output.map_err(|e| format!("not installed ({e})"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let excerpt: String = stderr.trim().chars().take(200).collect();
-        return Err(format!("exit {} {excerpt}", output.status));
+    let tmp = std::env::temp_dir().join(format!("campusgear-ocr-{}-{}.png", std::process::id(), stamp));
+    gray.save_with_format(&tmp, image::ImageFormat::Png)
+        .map_err(|e| format!("temp file write failed: {e}"))?;
+
+    // Page-segmentation modes: 3 = auto (default), 6 = single uniform block.
+    // Retry with 6 when 3 reads nothing (helps layouts without clear margins).
+    // `--dpi 300` avoids the low-accuracy fallback when the PNG has no DPI info.
+    let mut last_err: Option<String> = None;
+    for psm in ["3", "6"] {
+        let output = std::process::Command::new("tesseract")
+            .arg(&tmp)
+            .arg("stdout")
+            .arg("-l")
+            .arg("eng")
+            .arg("--dpi")
+            .arg("300")
+            .arg("--psm")
+            .arg(psm)
+            .output();
+        let output = match output {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("not installed ({e})"));
+            }
+        };
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            if !text.trim().is_empty() {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(text);
+            }
+            last_err = Some(format!("psm {psm}: no text found"));
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let excerpt: String = stderr.trim().chars().take(200).collect();
+            last_err = Some(format!("psm {psm}: exit {} {excerpt}", output.status));
+        }
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err.unwrap_or_else(|| "no text found".to_string()))
 }
 
 fn extract_image_with_ocrs(bytes: &[u8]) -> Result<String, String> {

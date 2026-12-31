@@ -70,7 +70,7 @@ back to ephemeral local SQLite and losing data on restart.
 4. Optional dashboard env vars after creation: `OPENROUTER_API_KEY` (free-tier AI
    provider, preferred when set; model chain fixed in code: `particle-ai/particle-1:free`
    → `openrouter/free`),
-   `GEMINI_API_KEY` (Gemini fallback + preferred PYQ OCR engine for photo uploads),
+   `GEMINI_API_KEY` (Gemini fallback + last-resort PYQ OCR vision; local OCR runs first),
    `GEMINI_MODEL` (optional override; defaults to a model fallback chain:
    `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` →
    `gemini-flash-latest` — retired model names are skipped automatically, and the
