@@ -9,8 +9,37 @@
 use reqwest::Client;
 use serde_json::{json, Value};
 
-const GEMINI_MODEL: &str = "gemini-2.0-flash";
+/// Built-in Gemini model fallback chain, tried in order until one answers.
+/// Google retires model names regularly (`gemini-2.0-flash` is shut down),
+/// so a single hardcoded model is guaranteed to rot. All entries are
+/// multimodal (text + image) and work on the free tier.
+const GEMINI_MODEL_CHAIN: [&str; 4] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-flash-latest",
+];
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+
+/// Ordered Gemini model candidates: `GEMINI_MODEL` env (if set) first, then
+/// the built-in fallback chain (deduplicated). Callers walk the list and move
+/// to the next model on 404 / rate-limit / server errors, so a retired model
+/// name never breaks the feature.
+pub fn gemini_model_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(m) = std::env::var("GEMINI_MODEL") {
+        let m = m.trim().to_string();
+        if !m.is_empty() {
+            out.push(m);
+        }
+    }
+    for m in GEMINI_MODEL_CHAIN {
+        if !out.iter().any(|x| x == m) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
 
 /// OpenRouter model fallback chain (free variants only — requests never bill
 /// credits). OpenRouter tries each model in order and moves to the next when
@@ -23,11 +52,11 @@ const OPENROUTER_MODELS: [&str; 2] = ["particle-ai/particle-1:free", "openrouter
 const OPENROUTER_TIMEOUT_SECS: u64 = 30;
 const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
-/// Gemini provider — original implementation, unchanged interface.
+/// Gemini provider — tries each candidate model in order until one answers.
 pub struct Gemini {
     client: Client,
     api_key: String,
-    model: String,
+    models: Vec<String>,
 }
 
 impl Gemini {
@@ -36,13 +65,12 @@ impl Gemini {
         if api_key.trim().is_empty() {
             return None;
         }
-        let model = std::env::var("GEMINI_MODEL").unwrap_or_else(|_| GEMINI_MODEL.to_string());
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok()?;
-        Some(Self { client, api_key, model })
+        Some(Self { client, api_key, models: gemini_model_candidates() })
     }
 
     pub fn is_available(&self) -> bool {
@@ -50,24 +78,56 @@ impl Gemini {
     }
 
     pub async fn generate_json(&self, prompt: &str) -> Option<Value> {
-        let url = format!("{}/{}:generateContent", GEMINI_BASE_URL, self.model.trim());
         let payload = json!({
             "contents": [{ "parts": [{ "text": prompt }] }],
             "generationConfig": { "temperature": 0.5, "responseMimeType": "application/json" }
         });
 
-        let resp = self.client.post(&url).header("x-goog-api-key", self.api_key.trim()).json(&payload).send().await.ok()?;
-        if !resp.status().is_success() {
+        for model in &self.models {
+            let url = format!("{}/{}:generateContent", GEMINI_BASE_URL, model);
+            let resp = match self
+                .client
+                .post(&url)
+                .header("x-goog-api-key", self.api_key.trim())
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(model = %model, error = %e, "Gemini request failed; trying next model");
+                    continue;
+                }
+            };
+            let status = resp.status();
+            if !status.is_success() {
+                tracing::warn!(model = %model, status = %status, "Gemini returned an error; trying next model");
+                // 401/403 means the API key itself is bad — no other model will work.
+                if matches!(status.as_u16(), 401 | 403) {
+                    return None;
+                }
+                continue;
+            }
+            let body: Value = match resp.json().await {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(model = %model, error = %e, "Gemini returned unreadable JSON; trying next model");
+                    continue;
+                }
+            };
+
+            let text = body
+                .pointer("/candidates/0/content/parts/0/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("{}");
+
+            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                return Some(parsed);
+            }
+            tracing::warn!(model = %model, "Gemini response was not valid JSON");
             return None;
         }
-        let body: Value = resp.json().await.ok()?;
-
-        let text = body
-            .pointer("/candidates/0/content/parts/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("{}");
-
-        serde_json::from_str::<Value>(text).ok()
+        None
     }
 }
 
@@ -76,7 +136,7 @@ impl Default for Gemini {
         Self::new().unwrap_or(Gemini {
             client: Client::new(),
             api_key: String::new(),
-            model: GEMINI_MODEL.to_string(),
+            models: gemini_model_candidates(),
         })
     }
 }
@@ -284,5 +344,28 @@ mod tests {
         assert!(models.iter().all(|m| m.ends_with(":free") || *m == "openrouter/free"));
         assert!(payload.get("model").is_none(), "must use models array, not single model");
         assert_eq!(payload["response_format"]["type"], "json_object");
+    }
+
+    #[test]
+    fn gemini_model_candidates_env_first_then_defaults() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("GEMINI_MODEL");
+        let defaults = gemini_model_candidates();
+        assert_eq!(defaults[0], "gemini-3.5-flash-lite");
+        assert!(defaults.len() >= 2, "must include a fallback chain");
+
+        std::env::set_var("GEMINI_MODEL", "my-custom-model");
+        let with_env = gemini_model_candidates();
+        assert_eq!(with_env[0], "my-custom-model");
+        assert!(with_env.contains(&"gemini-3.5-flash-lite".to_string()));
+        std::env::remove_var("GEMINI_MODEL");
+    }
+
+    #[test]
+    fn shut_down_gemini_model_is_not_a_default() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("GEMINI_MODEL");
+        // gemini-2.0-flash was shut down by Google; it must not be in the chain.
+        assert!(!gemini_model_candidates().iter().any(|m| m == "gemini-2.0-flash"));
     }
 }

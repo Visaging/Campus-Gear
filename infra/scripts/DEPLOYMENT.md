@@ -70,8 +70,11 @@ back to ephemeral local SQLite and losing data on restart.
 4. Optional dashboard env vars after creation: `OPENROUTER_API_KEY` (free-tier AI
    provider, preferred when set; model chain fixed in code: `particle-ai/particle-1:free`
    → `openrouter/free`),
-   `GEMINI_API_KEY` (Gemini fallback + PYQ OCR vision fallback), `GEMINI_MODEL`
-   (defaults to `gemini-2.0-flash`).
+   `GEMINI_API_KEY` (Gemini fallback + preferred PYQ OCR engine for photo uploads),
+   `GEMINI_MODEL` (optional override; defaults to a model fallback chain:
+   `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` →
+   `gemini-flash-latest` — retired model names are skipped automatically, and the
+   upload error message now reports the real per-engine failure reasons).
 5. Deploy and wait for the Docker build (the Rust release build can take a while on the
    first deploy). Render injects `PORT`; do not set it yourself. No persistent disk is
    needed because data lives in Turso.

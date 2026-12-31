@@ -1,8 +1,10 @@
 //! Safe local extraction & deterministic parsing for PYQ and syllabus uploads.
 //!
 //! Enforces strict size and magic-byte validation, extracts text via pure-Rust
-//! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), or optional local `ocrs` +
-//! `rten` models (PNG/JPEG/WebP), with optional `GEMINI_API_KEY` fallback.
+//! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), optional system `tesseract`
+//! + local `ocrs`/`rten` models (PNG/JPEG/WebP), and Gemini vision (when
+//! `GEMINI_API_KEY` is configured) which is preferred for photos because it is
+//! far more accurate on phone-camera exam papers than local OCR engines.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -116,33 +118,110 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
                 .map_err(|_| "PDF extraction task failed.".to_string())?;
             match extracted {
                 Ok(text) if !text.trim().is_empty() => Ok(text),
-                _ => {
-                    if let Ok(gemini_text) = extract_with_gemini_bytes(bytes, kind.mime()).await {
-                        if !gemini_text.trim().is_empty() {
-                            return Ok(gemini_text);
-                        }
-                    }
-                    Err("Could not extract text from PDF (it may be scanned without OCR models or GEMINI_API_KEY configured).".to_string())
-                }
+                _ => match extract_with_gemini_bytes(bytes, kind.mime()).await {
+                    Ok(gemini_text) if !gemini_text.trim().is_empty() => Ok(gemini_text),
+                    Ok(_) => Err(
+                        "Could not extract text from this PDF — it has no embedded text (scanned image) and Gemini returned no text."
+                            .to_string(),
+                    ),
+                    Err(e) => Err(format!(
+                        "Could not extract text from this PDF — it has no embedded text (scanned image) and the Gemini fallback failed: {e}"
+                    )),
+                },
             }
         }
         img if img.is_image() => {
+            let mut errors: Vec<String> = Vec::new();
+
+            // 1. Gemini vision first when configured — dramatically better
+            //    than local OCR on phone photos of exam papers.
+            if !std::env::var("GEMINI_API_KEY").unwrap_or_default().trim().is_empty() {
+                match extract_with_gemini_bytes(bytes, img.mime()).await {
+                    Ok(text) if !text.trim().is_empty() => return Ok(text),
+                    Ok(_) => errors.push("gemini: returned empty text".to_string()),
+                    Err(e) => errors.push(format!("gemini: {e}")),
+                }
+            } else {
+                errors.push("gemini: GEMINI_API_KEY not set".to_string());
+            }
+
+            // 2. Local fallback: Tesseract CLI (if installed) → ocrs models.
             let owned = bytes.to_vec();
-            if let Ok(Ok(text)) = tokio::task::spawn_blocking(move || extract_image_with_ocrs(&owned)).await {
-                let cleaned = clean_ocr_text(&text);
-                if !cleaned.trim().is_empty() {
-                    return Ok(cleaned);
+            let local = tokio::task::spawn_blocking(move || extract_image_local(&owned)).await;
+            match local {
+                Ok(Ok(text)) => {
+                    let cleaned = clean_ocr_text(&text);
+                    if !cleaned.trim().is_empty() {
+                        return Ok(cleaned);
+                    }
+                    errors.push("local OCR: no readable text detected".to_string());
                 }
+                Ok(Err(e)) => errors.push(format!("local OCR: {e}")),
+                Err(_) => errors.push("local OCR: task failed".to_string()),
             }
-            if let Ok(gemini_text) = extract_with_gemini_bytes(bytes, img.mime()).await {
-                if !gemini_text.trim().is_empty() {
-                    return Ok(gemini_text);
-                }
-            }
-            Err("No local OCR models found (OCRS_MODEL_DIR) and GEMINI_API_KEY is not configured. Upload a text-based PDF or .txt/.md file, or configure OCR models.".to_string())
+
+            Err(format!(
+                "Could not read text from the image. Tried — {}. Upload a clear photo or a text-based PDF / .txt file, or fix the above engine errors.",
+                errors.join(" | ")
+            ))
         }
         _ => Err("Unsupported upload format.".to_string()),
     }
+}
+
+/// Local (offline) image OCR: Tesseract CLI first when available, then the
+/// pure-Rust `ocrs` models. Returns Err with the reason each engine failed.
+fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
+    let mut errors: Vec<String> = Vec::new();
+
+    match extract_image_with_tesseract(bytes) {
+        Ok(text) if !text.trim().is_empty() => return Ok(text),
+        Ok(_) => errors.push("tesseract: no text found".to_string()),
+        Err(e) => errors.push(format!("tesseract: {e}")),
+    }
+
+    match extract_image_with_ocrs(bytes) {
+        Ok(text) if !text.trim().is_empty() => Ok(text),
+        Ok(_) => {
+            errors.push("ocrs: no text found".to_string());
+            Err(errors.join("; "))
+        }
+        Err(e) => {
+            errors.push(format!("ocrs: {e}"));
+            Err(errors.join("; "))
+        }
+    }
+}
+
+/// Best-effort Tesseract pass. Works when the `tesseract` binary is installed
+/// (e.g. `apt-get install tesseract-ocr` in the Docker image). Tesseract is
+/// noticeably more robust than ocrs on photos of printed papers.
+fn extract_image_with_tesseract(bytes: &[u8]) -> Result<String, String> {
+    let ext = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => "jpg",
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("campusgear-ocr-{}-{}.{}", std::process::id(), stamp, ext));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("temp file write failed: {e}"))?;
+    let output = std::process::Command::new("tesseract")
+        .arg(&tmp)
+        .arg("stdout")
+        .arg("-l")
+        .arg("eng")
+        .output();
+    let _ = std::fs::remove_file(&tmp);
+    let output = output.map_err(|e| format!("not installed ({e})"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let excerpt: String = stderr.trim().chars().take(200).collect();
+        return Err(format!("exit {} {excerpt}", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 fn extract_image_with_ocrs(bytes: &[u8]) -> Result<String, String> {
@@ -153,7 +232,7 @@ fn extract_image_with_ocrs(bytes: &[u8]) -> Result<String, String> {
     let det_path = Path::new(&dir).join("text-detection.rten");
     let rec_path = Path::new(&dir).join("text-recognition.rten");
     if !det_path.is_file() || !rec_path.is_file() {
-        return Err("OCR models not present".to_string());
+        return Err(format!("OCR models not present in OCRS_MODEL_DIR ({dir})"));
     }
     let det = Model::load_file(&det_path).map_err(|e| e.to_string())?;
     let rec = Model::load_file(&rec_path).map_err(|e| e.to_string())?;
@@ -172,43 +251,82 @@ fn extract_image_with_ocrs(bytes: &[u8]) -> Result<String, String> {
     engine.get_text(&ocr_input).map_err(|e| e.to_string())
 }
 
+/// Send a file to Gemini (vision for images, native PDF support for PDFs) and
+/// return the transcription.
+///
+/// Google retires model names regularly (`gemini-2.0-flash` is shut down), so
+/// requests walk the candidate chain: `GEMINI_MODEL` env (if set) then the
+/// built-in defaults. Retired models (HTTP 404), rate limits and server errors
+/// move on to the next candidate; auth errors (401/403) stop immediately
+/// because the key itself is bad. The final error names the model and HTTP
+/// status so callers can see exactly why Gemini failed.
 async fn extract_with_gemini_bytes(bytes: &[u8], mime: &str) -> Result<String, String> {
     let key = std::env::var("GEMINI_API_KEY").unwrap_or_default();
     if key.trim().is_empty() {
         return Err("GEMINI_API_KEY not set".to_string());
     }
-    let model = std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-2.0-flash".to_string());
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    );
     let body = serde_json::json!({
         "contents": [{
             "parts": [
                 {"text": "Transcribe all readable exam questions or syllabus text verbatim, preserving question numbers and marks."},
                 {"inline_data": {"mime_type": mime, "data": BASE64.encode(bytes)}}
             ]
-        }]
+        }],
+        "generationConfig": {"temperature": 0.1}
     });
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(45))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client
-        .post(url)
-        .header("x-goog-api-key", key.trim())
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("Gemini returned HTTP {}", resp.status()));
+
+    let mut last_err = String::from("no Gemini model candidates configured");
+    for model in crate::llm::gemini_model_candidates() {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        );
+        let resp = match client
+            .post(&url)
+            .header("x-goog-api-key", key.trim())
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(model = %model, error = %e, "Gemini vision request failed; trying next model");
+                last_err = format!("{model} request failed: {e}");
+                continue;
+            }
+        };
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let excerpt: String = text.trim().chars().take(200).collect();
+            tracing::warn!(model = %model, status = %status, "Gemini vision returned an error; trying next model");
+            last_err = format!("{model} returned HTTP {status}: {excerpt}");
+            if matches!(status.as_u16(), 401 | 403) {
+                break; // bad/unauthorised API key — other models will fail the same way
+            }
+            continue;
+        }
+        let val: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                last_err = format!("{model} returned unreadable JSON: {e}");
+                continue;
+            }
+        };
+        let out = val["candidates"][0]["content"]["parts"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if !out.trim().is_empty() {
+            return Ok(out);
+        }
+        last_err = format!("{model} returned empty text");
     }
-    let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(val["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .to_string())
+    Err(last_err)
 }
 
 fn collapse_ws(s: &str) -> String {

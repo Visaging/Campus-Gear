@@ -360,16 +360,28 @@ fn gemini_available() -> bool {
         .unwrap_or(false)
 }
 
-fn gemini_endpoint() -> Result<String, BoxError> {
-    let api_key = std::env::var("GEMINI_API_KEY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .ok_or("GEMINI_API_KEY is not configured")?;
-    let model = env_or("GEMINI_MODEL", "gemini-2.0-flash");
-    Ok(format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={}",
-        api_key.trim()
-    ))
+/// Gemini model fallback chain. Google shuts model names down regularly
+/// (`gemini-2.0-flash` is retired), so try `GEMINI_MODEL` env (if set) first,
+/// then these multimodal models until one answers.
+fn gemini_models() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(m) = std::env::var("GEMINI_MODEL") {
+        let m = m.trim().to_string();
+        if !m.is_empty() {
+            out.push(m);
+        }
+    }
+    for m in [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-flash-latest",
+    ] {
+        if !out.iter().any(|x| x == m) {
+            out.push(m.to_string());
+        }
+    }
+    out
 }
 
 fn gemini_response_text(body: &serde_json::Value) -> String {
@@ -389,23 +401,39 @@ async fn gemini_call(
     client: &reqwest::Client,
     body: &serde_json::Value,
 ) -> Result<String, BoxError> {
-    let url = gemini_endpoint()?;
-    let resp = client.post(&url).json(body).send().await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        return Err(format!(
-            "Gemini request failed with HTTP {status}: {}",
-            truncate_chars(&collapse_whitespace(&text), 200)
-        )
-        .into());
+    let api_key = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("GEMINI_API_KEY is not configured")?;
+    let mut last_err = String::from("no Gemini model candidates configured");
+    for model in gemini_models() {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={}",
+            api_key.trim()
+        );
+        let resp = client.post(&url).json(body).send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            last_err = format!(
+                "Gemini request (model {model}) failed with HTTP {status}: {}",
+                truncate_chars(&collapse_whitespace(&text), 200)
+            );
+            tracing::warn!(model = %model, status = %status, "ocr: Gemini request failed; trying next model");
+            if matches!(status.as_u16(), 401 | 403) {
+                break; // bad API key — other models will fail the same way
+            }
+            continue;
+        }
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        let out = gemini_response_text(&value);
+        if out.trim().is_empty() {
+            last_err = format!("Gemini (model {model}) returned an empty response");
+            continue;
+        }
+        return Ok(out);
     }
-    let value: serde_json::Value = serde_json::from_str(&text)?;
-    let out = gemini_response_text(&value);
-    if out.trim().is_empty() {
-        return Err("Gemini returned an empty response".into());
-    }
-    Ok(out)
+    Err(last_err.into())
 }
 
 async fn gemini_vision_text(
