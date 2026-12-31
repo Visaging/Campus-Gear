@@ -8,11 +8,28 @@ RUN cargo build --release --bin api
 
 FROM debian:bookworm-slim
 # reqwest uses native-tls (OpenSSL) on Linux; keep libssl3 + CA roots in the slim runtime.
-# tesseract-ocr is the offline local-OCR fallback (better than ocrs on phone photos);
-# the code detects the binary at runtime and skips it gracefully when absent.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
+# Local OCR chain, best accuracy first (all offline, detected at runtime, skipped gracefully when absent):
+#   1. PaddleOCR PP-OCR models via RapidOCR on ONNX Runtime — Python venv at /opt/ocr
+#      (python3 + venv; libgl1/libglib2.0-0 for opencv, libgomp1 for onnxruntime)
+#   2. tesseract-ocr CLI
+#   3. ocrs models bundled under /app/data/models
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates libssl3 \
+        python3 python3-venv libgl1 libglib2.0-0 libgomp1 \
+        tesseract-ocr tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+# PaddleOCR's PP-OCR models served through RapidOCR (ONNX Runtime) — the same
+# models as the official paddleocr package, ~10x lighter than PaddlePaddle and
+# feasible on a 512MB free tier. Models ship inside the wheel, so OCR is fully
+# offline. Smoke-test the import + engine init at build time. On Debian bookworm
+# pip refuses system installs (PEP 668), hence the dedicated venv.
+ENV OCR_PYTHON=/opt/ocr/bin/python3
+RUN python3 -m venv /opt/ocr \
+    && /opt/ocr/bin/pip install --no-cache-dir --disable-pip-version-check "rapidocr-onnxruntime>=1.3,<2" \
+    && /opt/ocr/bin/python3 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('rapidocr ready')"
 WORKDIR /app
 COPY --from=builder /app/target/release/api /app/api
 COPY --from=builder /app/data/models /app/data/models
+COPY infra/ocr /app/ocr
 EXPOSE 8080
 CMD ["./api"]

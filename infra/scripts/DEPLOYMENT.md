@@ -208,13 +208,18 @@ triggered manually (Actions → Worker → Run workflow). It reads these reposit
 | `JWT_SECRET` | API (Render env only) | Required in production; generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
 | `PORTAL_CRED_KEY` | API + worker | Required; 64 hex chars or raw 32-char key; must match between Render and GitHub Actions |
 | `OPENROUTER_API_KEY` | API | Optional; free-tier AI provider for all AI module endpoints — preferred over Gemini when both are set |
-| `GEMINI_API_KEY` | API + worker (AI fallback / OCR fallback) | Optional; local ocrs models or heuristics are used when unset |
+| `GEMINI_API_KEY` | API + worker (AI fallback / OCR fallback) | Optional; local OCR (PaddleOCR via RapidOCR → Tesseract → ocrs) or heuristics are used when unset |
 | `SUPABASE_URL` | worker (PDF upload), backup | Optional; Supabase project URL |
 | `SUPABASE_SERVICE_KEY` | worker (PDF upload), backup | Optional; service-role key (or `SUPABASE_SERVICE_ROLE_KEY`) |
 | `SUPABASE_SERVICE_ROLE_KEY` | worker (PDF upload), backup | Alternative name accepted by the worker/backup script |
 
 Optional repository **variables** (`vars.*`): `GEMINI_MODEL`, `OCRS_MODEL_DIR`,
 `PLACEMENT_RSS_URL`, `INTERNSHALA_LISTINGS_URL`, `LINKEDIN_JOBS_URL`, `SUPABASE_BUCKET`.
+The worker workflow installs the PaddleOCR runtime (`rapidocr-onnxruntime`) for
+`ocr-pipeline` / `all` runs, so the local OCR chain is PaddleOCR PP-OCR models →
+`ocrs` → Gemini vision. In the API Docker image the chain additionally includes the
+`tesseract` CLI between RapidOCR and `ocrs` (PaddleOCR runs from the `/opt/ocr`
+Python venv via `infra/ocr/rapidocr_cli.py`; override with `OCR_PYTHON` / `OCR_SCRIPT`).
 
 The API is deployed as the Render web service above (not by a workflow) with the same
 `DATABASE_URL`, `TURSO_AUTH_TOKEN`, `JWT_SECRET`, and `PORTAL_CRED_KEY` values set as

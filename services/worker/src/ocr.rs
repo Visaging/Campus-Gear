@@ -1,8 +1,9 @@
 //! D3 — OCR pipeline: pending `file_uploads` → text → structured rows.
 //!
 //! 1. Download the uploaded file (`file_url`).
-//! 2. Extract text locally: PDFs via `pdf-extract`, images via the `ocrs`
-//!    crate (models loaded from `OCRS_MODEL_DIR`, default `./data/models`).
+//! 2. Extract text locally: PDFs via `pdf-extract`, images via the local OCR
+//!    chain — PaddleOCR PP-OCR models via RapidOCR (Python helper), then the
+//!    `ocrs` crate (models loaded from `OCRS_MODEL_DIR`, default `./data/models`).
 //! 3. When local OCR is unavailable, fall back to Gemini vision
 //!    (`GEMINI_API_KEY`).
 //! 4. Structure the text — Gemini JSON mode when a key is configured, else a
@@ -297,6 +298,13 @@ async fn extract_text(
         .map_err(|e| format!("unsupported image file: {e}"))?;
     let rgb = decoded.into_rgb8();
 
+    // Primary local engine: PaddleOCR PP-OCR models via RapidOCR (helper script).
+    match extract_with_paddleocr_cli(&bytes) {
+        Ok(text) if !text.trim().is_empty() => return Ok(collapse_lines(&text)),
+        Ok(_) => tracing::warn!(upload_id = %upload.id, "ocr: paddleocr (rapidocr) found no text; trying ocrs"),
+        Err(e) => tracing::warn!(upload_id = %upload.id, error = %e, "ocr: paddleocr (rapidocr) unavailable; trying ocrs"),
+    }
+
     if let Some(engine) = engine {
         match run_local_ocr(engine, &rgb) {
             Ok(text) if !text.trim().is_empty() => return Ok(collapse_lines(&text)),
@@ -316,7 +324,7 @@ async fn extract_text(
         return Ok(cleaned);
     }
 
-    Err("no OCR engine available: install ocrs models in OCRS_MODEL_DIR or set GEMINI_API_KEY".into())
+    Err("no OCR engine available: install the PaddleOCR helper (rapidocr-onnxruntime), ocrs models in OCRS_MODEL_DIR, or set GEMINI_API_KEY".into())
 }
 
 fn run_local_ocr(engine: &OcrEngine, rgb: &image::RgbImage) -> Result<String, BoxError> {
@@ -328,6 +336,97 @@ fn run_local_ocr(engine: &OcrEngine, rgb: &image::RgbImage) -> Result<String, Bo
     engine
         .get_text(&input)
         .map_err(|e| -> BoxError { format!("OCR text extraction failed: {e}").into() })
+}
+
+// ── PaddleOCR helper (RapidOCR CLI) ───────────────────────────────────────
+
+/// Paths where the Python OCR helper script may live (repo checkout — worker
+/// runs from the repository root; `OCR_SCRIPT` overrides).
+fn find_ocr_script() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("OCR_SCRIPT") {
+        let p = p.trim().to_string();
+        if !p.is_empty() {
+            candidates.push(std::path::PathBuf::from(p));
+        }
+    }
+    for p in ["/app/ocr/rapidocr_cli.py", "./infra/ocr/rapidocr_cli.py"] {
+        candidates.push(std::path::PathBuf::from(p));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Python interpreters to try for the OCR helper, most specific first.
+fn ocr_python_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(p) = std::env::var("OCR_PYTHON") {
+        let p = p.trim().to_string();
+        if !p.is_empty() {
+            out.push(p);
+        }
+    }
+    for p in ["/opt/ocr/bin/python3", "python3", "python"] {
+        if !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// PaddleOCR PP-OCR models via RapidOCR (ONNX Runtime). Skipped gracefully
+/// (Err) when Python or the `rapidocr-onnxruntime` package is unavailable —
+/// the caller then falls through to `ocrs` and finally Gemini vision.
+fn extract_with_paddleocr_cli(bytes: &[u8]) -> Result<String, BoxError> {
+    let script = find_ocr_script()
+        .ok_or("OCR helper script not found (infra/ocr/rapidocr_cli.py)")?;
+    let ext = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => "jpg",
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("campusgear-ocr-{}-{}.{}", std::process::id(), stamp, ext));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("temp file write failed: {e}"))?;
+
+    let mut last_err: Option<String> = None;
+    for python in ocr_python_candidates() {
+        let output = match std::process::Command::new(&python)
+            .arg(&script)
+            .arg(&tmp)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                last_err = Some(format!("python interpreter '{python}' not found"));
+                continue;
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("failed to launch '{python}': {e}").into());
+            }
+        };
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(text);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let excerpt: String = stderr.trim().chars().take(200).collect();
+        if output.status.code() == Some(3) {
+            // This interpreter has no OCR backend installed — try the next one.
+            last_err = Some(format!("'{python}': no OCR backend installed ({excerpt})"));
+            continue;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("'{python}' exited with {}: {excerpt}", output.status).into());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err
+        .unwrap_or_else(|| "no python interpreter available".to_string())
+        .into())
 }
 
 fn mime_for(content_type: &str, format: Option<image::ImageFormat>, url_path: &str) -> String {

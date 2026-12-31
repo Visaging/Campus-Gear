@@ -1,10 +1,10 @@
 //! Safe local extraction & deterministic parsing for PYQ and syllabus uploads.
 //!
 //! Enforces strict size and magic-byte validation, extracts text via pure-Rust
-//! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), local OCR first for images
-//! (`tesseract` CLI if installed, then `ocrs`/`rten` models), and finally Gemini
-//! vision as a last resort when `GEMINI_API_KEY` is set — local OCR runs first
-//! so the free-tier Gemini quota is only spent when nothing local worked.
+//! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), and for images a local OCR
+//! chain — PaddleOCR PP-OCR models via RapidOCR (ONNX Runtime), then `tesseract`
+//! CLI, then `ocrs`/`rten` models — with Gemini vision as the last resort when
+//! `GEMINI_API_KEY` is set (free-tier quota is only spent when local fails).
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -133,8 +133,8 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
         img if img.is_image() => {
             let mut errors: Vec<String> = Vec::new();
 
-            // 1. Local OCR first — offline and free: Tesseract CLI → ocrs models.
-            //    Gemini is a free tier, so it is only called if this fails.
+            // 1. Local OCR first — offline and free: PaddleOCR (RapidOCR) →
+            //    Tesseract → ocrs. Gemini is a free tier, only called on failure.
             let owned = bytes.to_vec();
             let local = tokio::task::spawn_blocking(move || extract_image_local(&owned)).await;
             match local {
@@ -169,10 +169,19 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
     }
 }
 
-/// Local (offline) image OCR: Tesseract CLI first when available, then the
-/// pure-Rust `ocrs` models. Returns Err with the reason each engine failed.
+/// Local (offline) image OCR chain — best accuracy first:
+/// 1. PaddleOCR PP-OCR models via RapidOCR (primary, via the Python helper),
+/// 2. Tesseract CLI (when installed),
+/// 3. the pure-Rust `ocrs` models.
+/// Returns Err listing the reason each engine failed.
 fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
     let mut errors: Vec<String> = Vec::new();
+
+    match extract_image_with_paddleocr(bytes) {
+        Ok(text) if !text.trim().is_empty() => return Ok(text),
+        Ok(_) => errors.push("paddleocr: no text found".to_string()),
+        Err(e) => errors.push(format!("paddleocr: {e}")),
+    }
 
     match extract_image_with_tesseract(bytes) {
         Ok(text) if !text.trim().is_empty() => return Ok(text),
@@ -193,10 +202,103 @@ fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-/// Best-effort Tesseract pass. Works when the `tesseract` binary is installed
-/// (e.g. `apt-get install tesseract-ocr` in the Docker image). Tesseract is
-/// noticeably more robust than ocrs on photos of printed papers, so it is the
-/// primary local engine.
+/// Paths where the Python OCR helper script may live (image: `/app/ocr`,
+/// repo checkout: `infra/ocr`). `OCR_SCRIPT` overrides.
+fn find_ocr_script() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("OCR_SCRIPT") {
+        let p = p.trim().to_string();
+        if !p.is_empty() {
+            candidates.push(std::path::PathBuf::from(p));
+        }
+    }
+    for p in [
+        "/app/ocr/rapidocr_cli.py",
+        "./infra/ocr/rapidocr_cli.py",
+        "../infra/ocr/rapidocr_cli.py",
+    ] {
+        candidates.push(std::path::PathBuf::from(p));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Python interpreters to try for the OCR helper, most specific first.
+fn ocr_python_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(p) = std::env::var("OCR_PYTHON") {
+        let p = p.trim().to_string();
+        if !p.is_empty() {
+            out.push(p);
+        }
+    }
+    for p in ["/opt/ocr/bin/python3", "python3", "python"] {
+        if !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// PaddleOCR PP-OCR models via RapidOCR (ONNX Runtime) — the primary local OCR
+/// engine. Same models as PaddleOCR (far more accurate than Tesseract on phone
+/// photos of exam papers) but ~10x lighter since it skips the PaddlePaddle
+/// runtime. Runs the `rapidocr_cli.py` helper under Python; the helper also
+/// accepts the official `paddleocr` package when only that is installed.
+fn extract_image_with_paddleocr(bytes: &[u8]) -> Result<String, String> {
+    let script = find_ocr_script()
+        .ok_or_else(|| "OCR helper script not found (set OCR_SCRIPT to rapidocr_cli.py)".to_string())?;
+    let ext = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => "jpg",
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("campusgear-ocr-{}-{}.{}", std::process::id(), stamp, ext));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("temp file write failed: {e}"))?;
+
+    let mut last_err: Option<String> = None;
+    for python in ocr_python_candidates() {
+        let output = match std::process::Command::new(&python)
+            .arg(&script)
+            .arg(&tmp)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                last_err = Some(format!("python interpreter '{python}' not found"));
+                continue;
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("failed to launch '{python}': {e}"));
+            }
+        };
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(text);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let excerpt: String = stderr.trim().chars().take(200).collect();
+        if output.status.code() == Some(3) {
+            // This interpreter has no OCR backend installed — try the next one.
+            last_err = Some(format!("'{python}': no OCR backend installed ({excerpt})"));
+            continue;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("'{python}' exited with {}: {excerpt}", output.status));
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err.unwrap_or_else(|| "no python interpreter available".to_string()))
+}
+
+/// Best-effort Tesseract pass (secondary local engine). Works when the
+/// `tesseract` binary is installed (e.g. `apt-get install tesseract-ocr` in
+/// the Docker image); skipped gracefully when absent, falling through to
+/// `ocrs` / Gemini.
 fn extract_image_with_tesseract(bytes: &[u8]) -> Result<String, String> {
     // Preprocess before OCR: grayscale + upscale small images (screenshots,
     // low-res photos). Both noticeably improve Tesseract accuracy.

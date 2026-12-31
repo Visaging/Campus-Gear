@@ -89,6 +89,14 @@ jobs:
             exit 1
           fi
 
+      - name: Install PaddleOCR runtime (RapidOCR) for OCR pipeline
+        if: steps.plan.outputs.command == 'ocr-pipeline' || steps.plan.outputs.command == 'all'
+        run: |
+          set -euo pipefail
+          # ubuntu-latest is PEP 668 externally managed — install into system site-packages.
+          python3 -m pip install --break-system-packages --no-cache-dir "rapidocr-onnxruntime>=1.3,<2"
+          python3 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('rapidocr ready')"
+
       - name: Run worker
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
