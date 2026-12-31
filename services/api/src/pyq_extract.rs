@@ -399,6 +399,36 @@ pub fn parse_paper_text(raw: &str, known_topics: &[String]) -> Vec<ParsedQuestio
             }
         }
     }
+    // Fallback 2: split OCR text into sentences (by . ? !) and treat each
+    // long enough sentence as a question. Phone photos rarely have clean Q1.
+    // markers, so this catches OCR'd questions that flow across lines.
+    if out.is_empty() {
+        let mut buf = String::new();
+        let push_sentence = |out: &mut Vec<ParsedQuestion>, s: &str, known_topics: &[String]| {
+            let cleaned = collapse_ws(s);
+            if cleaned.chars().count() >= 15 && cleaned.chars().count() <= 1500 {
+                let mut q = cleaned;
+                let marks = extract_trailing_marks(&mut q);
+                out.push(ParsedQuestion {
+                    topic_name: guess_topic(&q, known_topics),
+                    question_text: q,
+                    marks: if marks > 0 { marks } else { 5 },
+                });
+            }
+        };
+        for ch in text.chars() {
+            if matches!(ch, '.' | '?' | '!') {
+                push_sentence(&mut out, &buf, known_topics);
+                buf.clear();
+                if out.len() >= 150 {
+                    break;
+                }
+            } else {
+                buf.push(ch);
+            }
+        }
+        push_sentence(&mut out, &buf, known_topics);
+    }
     out
 }
 
