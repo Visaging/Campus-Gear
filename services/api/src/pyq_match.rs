@@ -36,6 +36,8 @@ fn keyword_match(question: &str, topics: &[String]) -> TopicMatch {
         }
     }
     // Built-in keyword fallback (same map used by pyq_extract).
+    // Only return a keyword match if the mapped topic is actually in the syllabus;
+    // otherwise the question is out of syllabus.
     for (kw, mapped) in [
         ("deadlock", "Deadlocks"),
         ("paging", "Memory Management"),
@@ -57,7 +59,9 @@ fn keyword_match(question: &str, topics: &[String]) -> TopicMatch {
         ("quantum", "Quantum Mechanics"),
         ("laser", "Optics"),
     ] {
-        if ql.contains(kw) {
+        if ql.contains(kw)
+            && topics.iter().any(|t| t.to_ascii_lowercase() == mapped.to_ascii_lowercase())
+        {
             return TopicMatch {
                 topic_name: mapped.to_string(),
                 confidence: 0.5,
@@ -68,7 +72,7 @@ fn keyword_match(question: &str, topics: &[String]) -> TopicMatch {
     TopicMatch {
         topic_name: "General".to_string(),
         confidence: 0.3,
-        out_of_syllabus: false,
+        out_of_syllabus: true,
     }
 }
 
