@@ -60,7 +60,7 @@ fn keyword_match(question: &str, topics: &[String]) -> TopicMatch {
         ("laser", "Optics"),
     ] {
         if ql.contains(kw)
-            && topics.iter().any(|t| t.to_ascii_lowercase() == mapped.to_ascii_lowercase())
+            && topics.iter().any(|t| t.eq_ignore_ascii_case(mapped))
         {
             return TopicMatch {
                 topic_name: mapped.to_string(),
