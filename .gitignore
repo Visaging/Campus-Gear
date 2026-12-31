@@ -15,7 +15,11 @@ out/
 .expo/
 dist/
 web-build/
-data/
+data/app.db
+data/*.db
+data/*.db-journal
+data/backups/
+!data/models/
 graphify-out/
 
 *.tsbuildinfo

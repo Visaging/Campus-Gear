@@ -150,6 +150,14 @@ pub async fn connect_url(db_url: &str) -> Result<DbPool, DbError> {
     }
     conn.execute_batch(MIGRATION_008).await?;
     conn.execute_batch(MIGRATION_009).await?;
+
+    // PYQ batch upload columns — idempotent via ensure_column (PRAGMA-guarded).
+    ensure_column(&conn, "pyq_papers", "file_name", "TEXT").await?;
+    ensure_column(&conn, "pyq_papers", "file_type", "TEXT").await?;
+    ensure_column(&conn, "questions", "topic_match_confidence", "REAL DEFAULT 1.0").await?;
+    ensure_column(&conn, "questions", "out_of_syllabus", "INTEGER DEFAULT 0").await?;
+
+    // Indexes are already IF NOT EXISTS in migration 010, safe to re-run.
     conn.execute_batch(MIGRATION_010).await?;
 
     tracing::info!(

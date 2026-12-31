@@ -3,6 +3,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY services ./services
+COPY data/models ./data/models
 RUN cargo build --release --bin api
 
 FROM debian:bookworm-slim
