@@ -1,0 +1,135 @@
+"""OCR engine — runs RapidOCR (in-memory, loaded once at startup) then falls back
+to Tesseract CLI and optionally Gemini vision as last resort.
+
+No per-image subprocess spawning for RapidOCR — the ONNX model is loaded once
+into memory at startup, which is the main win over the Rust implementation.
+"""
+
+import os
+import subprocess
+import logging
+from typing import List, Optional
+
+from PIL import Image
+
+logger = logging.getLogger(__name__)
+
+# ── Globals (initialized at startup) ──────────────────────────────
+_rapidocr_engine = None
+
+
+def init_rapidocr() -> bool:
+    """Initialize RapidOCR once at app startup. Returns True if available."""
+    global _rapidocr_engine
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        _rapidocr_engine = RapidOCR()
+        logger.info("RapidOCR engine initialized successfully")
+        return True
+    except Exception as exc:
+        logger.warning(f"RapidOCR unavailable: {exc}")
+        _rapidocr_engine = None
+        return False
+
+
+# ── OCR implementations ───────────────────────────────────────────
+
+def ocr_with_rapidocr(image: Image.Image) -> str:
+    """Run RapidOCR on a PIL Image. Returns extracted text."""
+    if _rapidocr_engine is None:
+        raise RuntimeError("RapidOCR engine not initialized")
+    result, _ = _rapidocr_engine(image)
+    if not result:
+        return ""
+    lines = [line[1] for line in result if line and len(line) > 1]
+    return "\n".join(lines)
+
+
+def ocr_with_tesseract(image: Image.Image) -> str:
+    """Run Tesseract CLI on a PIL Image as fallback. Returns extracted text."""
+    import tempfile
+
+    try:
+        import pytesseract
+    except ImportError:
+        pytesseract = None
+
+    # Prefer pytesseract binding if installed
+    if pytesseract:
+        text = pytesseract.image_to_string(image)
+        return text.strip()
+
+    # Otherwise shell out to the tesseract CLI once (per image, but cheap)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        image.save(tmp_path, format="PNG")
+        proc = subprocess.run(
+            ["tesseract", tmp_path, "stdout", "--psm", "6"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return proc.stdout.strip()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def ocr_with_gemini(image: Image.Image, gemini_api_key: str, model: str) -> str:
+    """Last-resort vision OCR via Gemini (only when GEMINI_API_KEY is set)."""
+    import google.generativeai as genai
+
+    genai.configure(api_key=gemini_api_key)
+    model_obj = genai.GenerativeModel(model)
+    resp = model_obj.generate_content(
+        [
+            "Extract all text from this image. Return ONLY the raw text content, "
+            "no explanations or formatting.",
+            image,
+        ]
+    )
+    return (resp.text or "").strip()
+
+
+def extract_text_from_image(
+    image: Image.Image,
+    gemini_api_key: Optional[str] = None,
+    gemini_model: Optional[str] = None,
+) -> str:
+    """Run the OCR chain: RapidOCR -> Tesseract -> Gemini fallback.
+
+    Returns the first non-empty result. Each step is wrapped so one failure
+    falls through to the next instead of crashing the whole upload.
+    """
+    # 1) RapidOCR (in-memory, fast)
+    try:
+        text = ocr_with_rapidocr(image)
+        if text.strip():
+            logger.info("OCR: RapidOCR succeeded")
+            return text.strip()
+    except Exception as exc:
+        logger.warning(f"RapidOCR failed: {exc}")
+
+    # 2) Tesseract CLI (local, no network)
+    try:
+        text = ocr_with_tesseract(image)
+        if text.strip():
+            logger.info("OCR: Tesseract succeeded")
+            return text.strip()
+    except Exception as exc:
+        logger.warning(f"Tesseract failed: {exc}")
+
+    # 3) Gemini vision (last resort, requires API key)
+    if gemini_api_key and gemini_model:
+        try:
+            text = ocr_with_gemini(image, gemini_api_key, gemini_model)
+            if text.strip():
+                logger.info("OCR: Gemini succeeded")
+                return text.strip()
+        except Exception as exc:
+            logger.warning(f"Gemini OCR failed: {exc}")
+
+    return ""
