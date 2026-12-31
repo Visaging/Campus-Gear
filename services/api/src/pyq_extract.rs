@@ -170,9 +170,11 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
 }
 
 /// Local (offline) image OCR chain — best accuracy first:
+///
 /// 1. PaddleOCR PP-OCR models via RapidOCR (primary, via the Python helper),
 /// 2. Tesseract CLI (when installed),
 /// 3. the pure-Rust `ocrs` models.
+///
 /// Returns Err listing the reason each engine failed.
 fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
     let mut errors: Vec<String> = Vec::new();
