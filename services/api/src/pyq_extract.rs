@@ -139,9 +139,7 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
                 Err(e) => errors.push(format!("gemini: {e}")),
             }
 
-            Err(format!(
-                "Could not read text from the image via Gemini. Upload a clearer photo or a text-based PDF / .txt file."
-            ))
+            Err("Could not read text from the image via Gemini. Upload a clearer photo or a text-based PDF / .txt file.".to_string())
         }
         _ => Err("Unsupported upload format.".to_string()),
     }
