@@ -53,6 +53,7 @@ const OPENROUTER_TIMEOUT_SECS: u64 = 30;
 const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
 /// Gemini provider — tries each candidate model in order until one answers.
+#[derive(Clone)]
 pub struct Gemini {
     client: Client,
     api_key: String,
@@ -156,6 +157,7 @@ fn openrouter_payload(prompt: &str) -> Value {
 /// OpenRouter provider — OpenAI-compatible chat completions API.
 /// Uses the free-model fallback chain in `OPENROUTER_MODELS`; only `:free`
 /// variants are ever listed, so no paid model can be selected.
+#[derive(Clone)]
 pub struct OpenRouter {
     client: Client,
     api_key: String,
@@ -220,6 +222,7 @@ impl OpenRouter {
 /// retried on Gemini. A slow-but-successful OpenRouter response is never
 /// abandoned early — each provider keeps its own full timeout.
 #[allow(clippy::upper_case_acronyms)]
+#[derive(Clone)]
 pub struct LLM {
     openrouter: Option<OpenRouter>,
     gemini: Option<Gemini>,

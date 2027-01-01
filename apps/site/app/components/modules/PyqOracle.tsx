@@ -24,6 +24,13 @@ import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, message
 
 const BOOKMARKS_KEY = "campusgear_pyq_bookmarks";
 const MAX_CLIENT_UPLOAD_BYTES = 7 * 1024 * 1024;
+// Images are downscaled in the browser before upload: phone photos (3–8 MB)
+// drop to a few hundred KB, keeping the request small and fast. This also
+// keeps a multi-file batch under the API's request body limit.
+const IMAGE_MAX_DIMENSION = 2000;
+const IMAGE_COMPRESS_THRESHOLD_BYTES = 600 * 1024;
+// Base64 payload budget for one batch upload (JSON body limit on the API is 25 MB).
+const MAX_TOTAL_PAYLOAD_CHARS = 20 * 1024 * 1024;
 
 function bookmarksForCourse(courseId: string): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -59,6 +66,58 @@ function fileToBase64(file: File): Promise<string> {
     };
     reader.readAsDataURL(file);
   });
+}
+
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Couldn't read that image."));
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Downscale/compress image uploads in the browser; PDFs and text files pass
+ * through untouched. Falls back to the original file whenever compression
+ * fails or would not make the file smaller.
+ */
+async function prepareUploadFile(file: File): Promise<File> {
+  if (!file.type.startsWith("image/")) return file;
+  try {
+    const img = await loadImageElement(file);
+    const maxDim = Math.max(img.naturalWidth, img.naturalHeight);
+    if (maxDim <= IMAGE_MAX_DIMENSION && file.size <= IMAGE_COMPRESS_THRESHOLD_BYTES) {
+      return file;
+    }
+    const scale = Math.min(1, IMAGE_MAX_DIMENSION / maxDim);
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    // White backdrop so transparent PNGs don't turn black when re-encoded as JPEG.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85),
+    );
+    if (!blob || blob.size >= file.size) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "upload";
+    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
 }
 
 type PaperDraft = {
@@ -176,19 +235,28 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
 
   const handleSyllabusFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
+      const raw = event.target.files?.[0];
       event.target.value = "";
-      if (!file) return;
-      if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+      if (!raw) return;
+      // Large photos are fine — they get downscaled below. Only non-image
+      // files (PDF/text) are held to the raw 7 MB limit up front.
+      if (!raw.type.startsWith("image/") && raw.size > MAX_CLIENT_UPLOAD_BYTES) {
         setSyllabusFileError("File exceeds the 7 MB limit.");
         setSyllabusFile(null);
         setSyllabusData("");
         return;
       }
-      setSyllabusFile(file);
       setSyllabusFileError(null);
       try {
+        const file = await prepareUploadFile(raw);
+        if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+          setSyllabusFileError("File exceeds the 7 MB limit even after compression.");
+          setSyllabusFile(null);
+          setSyllabusData("");
+          return;
+        }
         const data_base64 = await fileToBase64(file);
+        setSyllabusFile(file);
         setSyllabusData(data_base64);
       } catch {
         setSyllabusFileError("Couldn't read that file.");
@@ -199,14 +267,25 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
 
   const handlePaperFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>, index: number) => {
-      const file = event.target.files?.[0];
+      const raw = event.target.files?.[0];
       event.target.value = "";
-      if (!file) return;
-      if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+      if (!raw) return;
+      // Large photos are fine — they get downscaled below. Only non-image
+      // files (PDF/text) are held to the raw 7 MB limit up front.
+      if (!raw.type.startsWith("image/") && raw.size > MAX_CLIENT_UPLOAD_BYTES) {
         updatePaperField(index, { error: "File exceeds the 7 MB limit.", file: null, data_base64: "" });
         return;
       }
       try {
+        const file = await prepareUploadFile(raw);
+        if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+          updatePaperField(index, {
+            error: "File exceeds the 7 MB limit even after compression.",
+            file: null,
+            data_base64: "",
+          });
+          return;
+        }
         const data_base64 = await fileToBase64(file);
         updatePaperField(index, {
           file,
@@ -243,6 +322,18 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
       const validPapers = papers.filter((p) => p.file && p.data_base64);
       if (validPapers.length === 0) {
         setBatchError("Upload at least one paper file.");
+        return;
+      }
+
+      // Guard against requests the API would reject mid-upload (connection
+      // reset → opaque "can't reach server" error in the browser).
+      const payloadChars =
+        syllabusData.length +
+        validPapers.reduce((sum, p) => sum + p.data_base64.length, 0);
+      if (payloadChars > MAX_TOTAL_PAYLOAD_CHARS) {
+        setBatchError(
+          "This upload is too large (max ~15 MB of files total). Remove a paper or upload smaller files.",
+        );
         return;
       }
 
@@ -667,7 +758,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
               <button type="submit" className="btn-primary" disabled={batchSaving}>
                 {batchSaving ? (
                   <>
-                    <span className="spinner" aria-hidden="true" /> Uploading…
+                    <span className="spinner" aria-hidden="true" /> Processing…
                   </>
                 ) : (
                   "Upload syllabus + papers"
@@ -685,6 +776,11 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                 Cancel
               </button>
             </div>
+            {batchSaving ? (
+              <p className="mod-panel-sub">
+                Reading your files and matching questions to the syllabus — this can take up to a minute.
+              </p>
+            ) : null}
           </form>
         </Panel>
       ) : null}

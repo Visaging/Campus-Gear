@@ -21,13 +21,19 @@
 #                       Fixed in code to a free-model fallback chain:
 #                       particle-ai/particle-1:free → openrouter/free.
 #   GEMINI_API_KEY      Gemini fallback for AI modules + PYQ OCR vision (last
-#                       resort for images: local OCR runs first — PaddleOCR
-#                       PP-OCR models via RapidOCR, then Tesseract, then ocrs
-#                       — and Gemini is only called when all of them fail)
+#                       resort for images: local OCR runs first — Tesseract,
+#                       then ocrs — and Gemini is only called when both fail.
+#                       RapidOCR/PaddleOCR is disabled on the free tier via
+#                       OCR_SKIP_PADDLEOCR=1 because it is far too slow and
+#                       memory-hungry for 0.5 vCPU / 512 MB; remove that var
+#                       on a paid instance to re-enable it as a local fallback)
 #   GEMINI_MODEL        optional override; default is a fallback chain tried in
 #                       order: gemini-3.5-flash-lite → gemini-3.8-flash →
 #                       gemini-3.6-flash → gemini-flash-latest (retired models
 #                       auto-skip, so this rarely needs setting)
+#   PYQ_MATCH_CONCURRENCY  max parallel LLM topic matches per batch upload
+#                       (default 4; lower it if the free OpenRouter tier
+#                       rate-limits, raise it for faster matching)
 #   RUST_LOG            defaults to info
 
 services:
@@ -48,6 +54,11 @@ services:
         value: info
       - key: OCRS_MODEL_DIR
         value: ./data/models
+      # RapidOCR/PaddleOCR is the heaviest OCR engine (50–200 s per image on
+      # 0.5 vCPU / 512 MB, and an OOM risk). Tesseract + ocrs + Gemini vision
+      # cover image extraction on the free tier; remove this var to re-enable.
+      - key: OCR_SKIP_PADDLEOCR
+        value: "1"
       - key: DATABASE_URL
         sync: false
       - key: TURSO_AUTH_TOKEN

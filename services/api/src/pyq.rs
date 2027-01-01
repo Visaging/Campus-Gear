@@ -1267,7 +1267,7 @@ pub async fn batch_upload(
         topic_names.push(name);
     }
 
-    // ── 4. Build the LLM once (sequential matching to stay within free tier) ──
+    // ── 4. Build the LLM once (question matching runs with bounded concurrency) ──
     let llm = LLM::from_env();
 
     // ── 5. Process each paper ─────────────────────────────────────
@@ -1330,7 +1330,7 @@ pub async fn batch_upload(
         .map_err(|e| ApiError::internal("failed to insert paper", e))?;
         papers_created += 1;
 
-        // AI-match each question against syllabus topics (sequential).
+        // AI-match each question against syllabus topics (parallel, bounded).
         let question_texts: Vec<String> = parsed.iter().map(|q| q.question_text.clone()).collect();
         let matches = match_questions(&llm, &question_texts, &topic_names).await;
 

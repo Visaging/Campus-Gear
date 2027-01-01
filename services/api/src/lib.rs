@@ -80,12 +80,14 @@ pub fn build_app_with_limits(
             ratelimit::enforce,
         ));
 
-    // File upload endpoints get a scoped 10 MB body limit without raising the global 1 MB cap.
+    // File upload endpoints get a scoped 25 MB body limit without raising the
+    // global 1 MB cap: a batch upload carries a syllabus + several papers as
+    // base64 (~1.37× raw bytes) and each file may be up to 7 MB raw.
     let upload_routes = Router::new()
         .route("/pyq/upload-file", post(pyq::upload_file))
         .route("/pyq/syllabus-file", post(pyq::upload_syllabus_file))
         .route("/pyq/batch-upload", post(pyq::batch_upload))
-        .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
+        .layer(DefaultBodyLimit::max(25 * 1024 * 1024));
 
     Router::new()
         .route("/health", get(routes::health))

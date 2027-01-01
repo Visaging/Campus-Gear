@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 use crate::llm::LLM;
 
@@ -119,16 +121,50 @@ pub async fn match_question(
     keyword_match(question_text, topics)
 }
 
-/// Batch-match many questions. Concurrency is intentionally limited to avoid
-/// hammering the free LLM tier; questions are matched sequentially.
+/// How many LLM matches to run concurrently — bounded so we don't hammer the
+/// free tier while still running question matches in parallel. Override via
+/// `PYQ_MATCH_CONCURRENCY`.
+fn match_concurrency_cap() -> usize {
+    std::env::var("PYQ_MATCH_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(4)
+}
+
+/// Batch-match many questions in parallel, bounded by a semaphore to avoid
+/// hammering the free LLM tier. Results are returned in input order.
 pub async fn match_questions(
     llm: &LLM,
     questions: &[String],
     topics: &[String],
 ) -> Vec<TopicMatch> {
-    let mut results = Vec::with_capacity(questions.len());
+    let cap = match_concurrency_cap();
+    let sem = Arc::new(Semaphore::new(cap));
+    let mut handles = Vec::with_capacity(questions.len());
     for q in questions {
-        results.push(match_question(llm, q, topics).await);
+        let llm = llm.clone();
+        let topics = topics.to_vec();
+        let q = q.clone();
+        let sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = sem.acquire().await.expect("semaphore closed");
+            match_question(&llm, &q, &topics).await
+        }));
+    }
+    let mut results = Vec::with_capacity(questions.len());
+    for h in handles {
+        match h.await {
+            Ok(m) => results.push(m),
+            Err(e) => {
+                tracing::error!(error = %e, "matching task joined with error");
+                results.push(TopicMatch {
+                    topic_name: "General".to_string(),
+                    confidence: 0.0,
+                    out_of_syllabus: false,
+                });
+            }
+        }
     }
     results
 }

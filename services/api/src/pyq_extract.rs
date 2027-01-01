@@ -2,9 +2,11 @@
 //!
 //! Enforces strict size and magic-byte validation, extracts text via pure-Rust
 //! `pdf-extract` (PDF), UTF-8 (`.txt`/`.md`/`.csv`), and for images a local OCR
-//! chain — PaddleOCR PP-OCR models via RapidOCR (ONNX Runtime), then `tesseract`
-//! CLI, then `ocrs`/`rten` models — with Gemini vision as the last resort when
-//! `GEMINI_API_KEY` is set (free-tier quota is only spent when local fails).
+//! chain — fast engines (`tesseract` CLI, then `ocrs`/`rten` models) first, then
+//! the heavier PaddleOCR PP-OCR models via RapidOCR (ONNX Runtime) as a fallback —
+//! with Gemini vision as the last resort when `GEMINI_API_KEY` is set (free-tier
+//! quota is only spent when local fails). RapidOCR can be skipped entirely by
+//! setting `OCR_SKIP_PADDLEOCR=1`.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -133,8 +135,9 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
         img if img.is_image() => {
             let mut errors: Vec<String> = Vec::new();
 
-            // 1. Local OCR first — offline and free: PaddleOCR (RapidOCR) →
-            //    Tesseract → ocrs. Gemini is a free tier, only called on failure.
+            // 1. Local OCR first — offline and free: Tesseract → ocrs → RapidOCR
+            //    (PaddleOCR PP-OCR via Python helper). Fast engines first; RapidOCR
+            //    is the heavier one and runs last. Set OCR_SKIP_PADDLEOCR=1 to skip it.
             let owned = bytes.to_vec();
             let local = tokio::task::spawn_blocking(move || extract_image_local(&owned)).await;
             match local {
@@ -169,21 +172,17 @@ pub async fn extract_text_from_upload(bytes: &[u8], kind: UploadKind) -> Result<
     }
 }
 
-/// Local (offline) image OCR chain — best accuracy first:
+/// Local (offline) image OCR chain — fast engines first, heavier RapidOCR last.
 ///
-/// 1. PaddleOCR PP-OCR models via RapidOCR (primary, via the Python helper),
-/// 2. Tesseract CLI (when installed),
-/// 3. the pure-Rust `ocrs` models.
+/// 1. Tesseract CLI (when installed) — fast, good enough for clean scans.
+/// 2. the pure-Rust `ocrs` models — no subprocess, reasonably fast.
+/// 3. PaddleOCR PP-OCR models via RapidOCR (via the Python helper) — most
+///    accurate on phone photos but slowest; skipped entirely when
+///    `OCR_SKIP_PADDLEOCR=1`.
 ///
 /// Returns Err listing the reason each engine failed.
 fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
     let mut errors: Vec<String> = Vec::new();
-
-    match extract_image_with_paddleocr(bytes) {
-        Ok(text) if !text.trim().is_empty() => return Ok(text),
-        Ok(_) => errors.push("paddleocr: no text found".to_string()),
-        Err(e) => errors.push(format!("paddleocr: {e}")),
-    }
 
     match extract_image_with_tesseract(bytes) {
         Ok(text) if !text.trim().is_empty() => return Ok(text),
@@ -192,13 +191,27 @@ fn extract_image_local(bytes: &[u8]) -> Result<String, String> {
     }
 
     match extract_image_with_ocrs(bytes) {
+        Ok(text) if !text.trim().is_empty() => return Ok(text),
+        Ok(_) => errors.push("ocrs: no text found".to_string()),
+        Err(e) => errors.push(format!("ocrs: {e}")),
+    }
+
+    if std::env::var("OCR_SKIP_PADDLEOCR")
+        .unwrap_or_default()
+        .eq_ignore_ascii_case("1")
+    {
+        errors.push("paddleocr: skipped via OCR_SKIP_PADDLEOCR=1".to_string());
+        return Err(errors.join("; "));
+    }
+
+    match extract_image_with_paddleocr(bytes) {
         Ok(text) if !text.trim().is_empty() => Ok(text),
         Ok(_) => {
-            errors.push("ocrs: no text found".to_string());
+            errors.push("paddleocr: no text found".to_string());
             Err(errors.join("; "))
         }
         Err(e) => {
-            errors.push(format!("ocrs: {e}"));
+            errors.push(format!("paddleocr: {e}"));
             Err(errors.join("; "))
         }
     }
@@ -254,12 +267,28 @@ fn extract_image_with_paddleocr(bytes: &[u8]) -> Result<String, String> {
         Ok(image::ImageFormat::WebP) => "webp",
         _ => "jpg",
     };
+    // Downscale big photos before handing them to the Python helper — same
+    // reason as Tesseract: less RAM and far less inference time on the free tier.
+    let (payload, ext): (Vec<u8>, &str) = match image::load_from_memory(bytes) {
+        Ok(img) if img.width().max(img.height()) > OCR_MAX_DIMENSION => {
+            let mut buf = Vec::new();
+            let encoded = fit_for_ocr(img).write_to(
+                &mut std::io::Cursor::new(&mut buf),
+                image::ImageFormat::Jpeg,
+            );
+            match encoded {
+                Ok(()) => (buf, "jpg"),
+                Err(_) => (bytes.to_vec(), ext),
+            }
+        }
+        _ => (bytes.to_vec(), ext),
+    };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = std::env::temp_dir().join(format!("campusgear-ocr-{}-{}.{}", std::process::id(), stamp, ext));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("temp file write failed: {e}"))?;
+    std::fs::write(&tmp, &payload).map_err(|e| format!("temp file write failed: {e}"))?;
 
     let mut last_err: Option<String> = None;
     for python in ocr_python_candidates() {
@@ -297,15 +326,36 @@ fn extract_image_with_paddleocr(bytes: &[u8]) -> Result<String, String> {
     Err(last_err.unwrap_or_else(|| "no python interpreter available".to_string()))
 }
 
+/// Max dimension (px) fed to the local OCR engines. Phone photos (4000×3000+)
+/// are slow and memory-hungry on the 0.5 vCPU / 512 MB free-tier container;
+/// downscaling to 2000 px keeps ~240 DPI on an A4 page while cutting OCR time
+/// and peak RAM dramatically.
+const OCR_MAX_DIMENSION: u32 = 2000;
+
+/// Downscale an oversized image to `OCR_MAX_DIMENSION` on its longest side,
+/// preserving aspect ratio. Smaller images pass through untouched.
+fn fit_for_ocr(img: image::DynamicImage) -> image::DynamicImage {
+    let max_dim = img.width().max(img.height());
+    if max_dim <= OCR_MAX_DIMENSION {
+        return img;
+    }
+    let scale = OCR_MAX_DIMENSION as f32 / max_dim as f32;
+    let w = ((img.width() as f32 * scale).round() as u32).max(1);
+    let h = ((img.height() as f32 * scale).round() as u32).max(1);
+    img.resize(w, h, image::imageops::FilterType::Triangle)
+}
+
 /// Best-effort Tesseract pass (secondary local engine). Works when the
 /// `tesseract` binary is installed (e.g. `apt-get install tesseract-ocr` in
 /// the Docker image); skipped gracefully when absent, falling through to
 /// `ocrs` / Gemini.
 fn extract_image_with_tesseract(bytes: &[u8]) -> Result<String, String> {
-    // Preprocess before OCR: grayscale + upscale small images (screenshots,
-    // low-res photos). Both noticeably improve Tesseract accuracy.
+    // Preprocess before OCR: grayscale + downscale big photos (slow and
+    // memory-hungry on the free-tier container) + upscale small images
+    // (screenshots, low-res photos). All noticeably improve Tesseract
+    // accuracy/speed.
     let img = image::load_from_memory(bytes).map_err(|e| format!("cannot decode image: {e}"))?;
-    let mut gray = img.to_luma8();
+    let mut gray = fit_for_ocr(img).to_luma8();
     if gray.width() < 1600 && gray.height() < 1600 {
         gray = image::imageops::resize(
             &gray,
@@ -380,9 +430,10 @@ fn extract_image_with_ocrs(bytes: &[u8]) -> Result<String, String> {
     })
     .map_err(|e| e.to_string())?;
 
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| e.to_string())?
-        .into_rgb8();
+    let img = fit_for_ocr(
+        image::load_from_memory(bytes).map_err(|e| e.to_string())?,
+    )
+    .into_rgb8();
     let img_source = ImageSource::from_bytes(img.as_raw(), img.dimensions()).map_err(|e| e.to_string())?;
     let ocr_input = engine.prepare_input(img_source).map_err(|e| e.to_string())?;
     engine.get_text(&ocr_input).map_err(|e| e.to_string())
