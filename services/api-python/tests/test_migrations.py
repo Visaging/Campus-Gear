@@ -76,6 +76,14 @@ class Migrations(unittest.TestCase):
                     client.assert_called_once_with(url, auth_token='test-only')
                     client.reset_mock()
 
+    def test_hosted_turso_uses_https_without_changing_database_or_token(self):
+        host = 'example-org.aws-ap-south-1.turso.io'
+        for address, key in ((host, 'TURSO_AUTH_TOKEN'), (host + ':443/?tls=1', 'LIBSQL_AUTH_TOKEN')):
+            with self.subTest(address=address), patch.object(db, 'create_client_sync') as client:
+                with patch.dict(os.environ, {'DATABASE_URL': 'libsql://' + address, key: 'test-only'}):
+                    db.create_client()
+                client.assert_called_once_with('https://' + address, auth_token='test-only')
+
     def test_key_bytes_match_existing_installations(self):
         for value, expected in [('ab' * 32, bytes.fromhex('ab' * 32)), ('a' * 32, b'a' * 32)]:
             with patch.dict(os.environ, {'PORTAL_CRED_KEY': value, 'JWT_SECRET': ' test value '}):

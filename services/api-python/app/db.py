@@ -18,6 +18,9 @@ def create_client():
         token = turso_auth_token()
         if not parsed.hostname or (is_production() and not token):
             raise RuntimeError('Remote DATABASE_URL requires a host and database authorization')
+        # libsql-client defaults to a WebSocket upgrade that hosted Turso rejects.
+        if parsed.scheme == 'libsql' and parsed.hostname.endswith('.turso.io'):
+            url = parsed._replace(scheme='https').geturl()
         return create_client_sync(url, auth_token=token)
     if '://' in url and parsed.scheme != 'file':
         raise RuntimeError('Unsupported DATABASE_URL scheme')
