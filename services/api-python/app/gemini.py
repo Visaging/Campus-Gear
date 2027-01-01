@@ -9,27 +9,19 @@ single hardcoded model is guaranteed to rot. Mirrors the Rust implementation
     -> gemini-flash-latest
 
 Retired models (HTTP 404), rate limits and server errors move on to the next
-candidate; auth errors (401/403) stop immediately because the key itself is
-bad. The final error names every model and HTTP status so callers can see
-exactly why Gemini failed.
-
-Plain `requests` REST calls — no `google-generativeai` SDK, which keeps the
-Docker image small and memory low on Render's free tier (512 MB).
+candidate; auth errors (401/403) stop immediately. Never include untrusted
+provider messages or request details in the final error.
 """
 
 import base64
-import logging
-from typing import Optional, Sequence
+from time import monotonic
+from typing import Callable, Iterator, Optional, Sequence
 
 import requests
 
 from .config import gemini_model_candidates
 
-logger = logging.getLogger("campusgear")
-
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-# Per-model HTTP timeout (seconds). Retired models 404 instantly, so walking
-# the chain is cheap; a hung model is abandoned after this long.
 GEMINI_HTTP_TIMEOUT = 15
 
 
@@ -37,37 +29,41 @@ class GeminiError(Exception):
     """Raised when every Gemini model candidate failed."""
 
 
-def _response_text(data: dict) -> str:
-    """Extract the answer text from a generateContent response, skipping any
-    thinking parts."""
-    candidates = data.get("candidates") or []
-    if not candidates:
+def _response_text(data: object) -> str:
+    """Ignore errors, incomplete candidates and private thinking parts."""
+    if not isinstance(data, dict) or data.get("error"):
         return ""
-    parts = (candidates[0].get("content") or {}).get("parts") or []
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return ""
+    candidate = candidates[0]
+    if candidate.get("finishReason") not in (None, "STOP"):
+        return ""
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        return ""
     return "".join(
-        p.get("text") or ""
-        for p in parts
-        if isinstance(p, dict) and not p.get("thought")
+        p["text"] for p in parts
+        if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
     )
 
 
-def generate_text(
+def iter_texts(
     prompt: str,
     api_key: str,
     *,
+    request_timeout: Callable[[], float],
     image: Optional[tuple[bytes, str]] = None,
     temperature: float = 0,
     max_output_tokens: int = 2048,
     json_mode: bool = True,
     models: Optional[Sequence[str]] = None,
-) -> str:
-    """Call Gemini `generateContent`, walking the model fallback chain.
-
-    `image` is an optional `(raw_bytes, mime_type)` tuple sent inline.
-    `models` overrides the candidate list (default: `gemini_model_candidates()`).
-    Returns the response text from the first model that answers; raises
-    `GeminiError` with every failure reason if no model works.
-    """
+) -> Iterator[str]:
+    """Yield answers lazily so a rejected reply can fall through to the next model."""
+    api_key = api_key.strip()
+    if not api_key:
+        return
     parts: list[dict] = [{"text": prompt}]
     if image is not None:
         raw, mime = image
@@ -85,43 +81,45 @@ def generate_text(
         generation_config["responseMimeType"] = "application/json"
     body = {"contents": [{"parts": parts}], "generationConfig": generation_config}
 
-    candidates = list(models) if models else gemini_model_candidates()
-    errors: list[str] = []
-    for model in candidates:
-        url = f"{GEMINI_BASE_URL}/{model}:generateContent"
+    for model in dict.fromkeys(models or gemini_model_candidates()):
+        timeout = request_timeout()
+        if timeout <= 0:
+            return
         try:
             resp = requests.post(
-                url,
+                f"{GEMINI_BASE_URL}/{model}:generateContent",
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=body,
-                timeout=GEMINI_HTTP_TIMEOUT,
-            )
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{model}: {exc}")
-            logger.warning("Gemini request failed (%s): %s; trying next model", model, exc)
-            continue
-        if resp.status_code >= 400:
-            detail = (resp.text or "")[:200].replace("\n", " ")
-            errors.append(f"{model}: HTTP {resp.status_code} {detail}")
-            logger.warning(
-                "Gemini returned HTTP %s (%s): %s; trying next model",
-                resp.status_code, model, detail,
+                json=body, timeout=timeout, allow_redirects=False,
             )
             if resp.status_code in (401, 403):
-                break  # bad API key — other models will fail the same way
+                return
+            if not 200 <= resp.status_code < 300:
+                continue
+            text = _response_text(resp.json())
+        except (OSError, ValueError, RecursionError):
             continue
-        try:
-            data = resp.json()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{model}: unreadable JSON ({exc})")
-            logger.warning("Gemini returned unreadable JSON (%s): %s", model, exc)
-            continue
-        text = _response_text(data)
-        if not text.strip():
-            errors.append(f"{model}: empty response")
-            logger.warning("Gemini (%s) returned an empty response; trying next model", model)
-            continue
-        logger.info("Gemini answered with model %s", model)
-        return text
+        if text.strip():
+            yield text
 
-    raise GeminiError("; ".join(errors) or "no Gemini model candidates")
+
+def generate_text(
+    prompt: str,
+    api_key: str,
+    *,
+    image: Optional[tuple[bytes, str]] = None,
+    temperature: float = 0,
+    max_output_tokens: int = 2048,
+    json_mode: bool = True,
+    models: Optional[Sequence[str]] = None,
+) -> str:
+    """Return the first usable text or raise GeminiError, sharing one HTTP budget."""
+    deadline = monotonic() + GEMINI_HTTP_TIMEOUT
+    answers = iter_texts(
+        prompt, api_key, image=image, temperature=temperature,
+        max_output_tokens=max_output_tokens, json_mode=json_mode, models=models,
+        request_timeout=lambda: deadline - monotonic(),
+    )
+    answer = next(answers, None)
+    if answer is None:
+        raise GeminiError("No Gemini model returned an answer")
+    return answer

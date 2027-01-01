@@ -13,6 +13,7 @@ import {
   useTheme,
 } from "./components/design-system";
 import { useAuth } from "../lib/auth";
+import { usePortalForm } from "../lib/usePortalForm";
 import { getPortalSnapshot, type PortalAccount } from "../lib/api";
 
 function syncStatusLabel(status?: string | null): string {
@@ -32,10 +33,8 @@ function formatWhen(value?: string | null): string {
 export default function AccountScreen() {
   const router = useRouter();
   const theme = useTheme();
-  const { token, user, portalConnect, portalDisconnect } = useAuth();
-  const [portal_user_id, setPortal_user_id] = useState("");
-  const [password, setPassword] = useState("");
-  const [stayLoggedIn, setStayLoggedIn] = useState(true);
+  const { ready, token, user, portalConnect, portalDisconnect, signOut } = useAuth();
+  const { id, password, stayLoggedIn, consent, updateForm, hasCurrentConsent } = usePortalForm();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [account, setAccount] = useState<PortalAccount | null>(null);
@@ -59,24 +58,28 @@ export default function AccountScreen() {
     };
   }, [token, user]);
 
-  const connect = async () => {
+  const runAction = async (action: () => Promise<void>) => {
+    if (!ready || busy) return;
+    setBusy(true);
     setError(null);
-    if (!portal_user_id.trim() || !password) {
+    try {
+      await action();
+      router.back();
+    } catch (e: any) {
+      setError(e?.message ?? "Could not complete the account action. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const connect = async () => {
+    if (!ready || busy || !hasCurrentConsent()) return;
+    if (!id.trim() || !password) {
       setError("Enter your CUIMS user ID and password.");
       return;
     }
-    setBusy(true);
-    try {
-      await portalConnect(portal_user_id, password, stayLoggedIn);
-      router.back();
-    } catch (e: any) {
-      if (typeof e?.status === "number" && [400, 401, 403].includes(e.status)) {
-        setError("That user ID or password didn't match.");
-      } else {
-        setError(e?.message ?? "Can't reach the Campus Gear server right now. Check your connection and try again.");
-      }
-      setBusy(false);
-    }
+    updateForm({ password: "" });
+    await runAction(() => portalConnect(id.trim(), password, stayLoggedIn, consent));
   };
 
   if (user) {
@@ -99,10 +102,10 @@ export default function AccountScreen() {
 
           <CampusGearCard featured style={{ marginBottom: 16 }}>
             <CampusGearText size={12} weight="700" style={{ color: theme.accent, letterSpacing: 1, marginBottom: 4 }}>
-              CONNECTED
+              APP SESSION
             </CampusGearText>
             <CampusGearText size={20} weight="700" style={{ marginBottom: 4 }}>
-              Signed in to CUIMS
+              Signed in to Campus Gear
             </CampusGearText>
             <CampusGearText size={14} color="muted">{user.portal_user_id}</CampusGearText>
           </CampusGearCard>
@@ -156,14 +159,22 @@ export default function AccountScreen() {
             </TouchableOpacity>
           </CampusGearCard>
 
+          <CampusGearText size={14} color="muted" style={{ marginBottom: 12 }}>
+            Signing out only ends this app session. Removing CUIMS credentials keeps your session and saved snapshots.
+          </CampusGearText>
+          <CampusGearButton title="Sign out" disabled={busy} onPress={() => runAction(signOut)} />
           <CampusGearButton
-            title="Disconnect"
+            title="Remove CUIMS credentials"
             variant="outline"
-            onPress={async () => {
-              await portalDisconnect();
-              router.back();
-            }}
+            style={{ marginTop: 8 }}
+            disabled={busy}
+            onPress={() => runAction(portalDisconnect)}
           />
+          {error && (
+            <CampusGearText size={14} style={{ color: theme.error, marginTop: 12 }} accessibilityLiveRegion="polite">
+              {error}
+            </CampusGearText>
+          )}
         </ScrollView>
       </CampusGearScreen>
     );
@@ -191,15 +202,16 @@ export default function AccountScreen() {
             Connect your college portal
           </CampusGearText>
           <CampusGearText size={14} color="muted" style={{ marginBottom: 16 }}>
-            Your CUIMS credentials are your only sign-in. No separate account needed.
+            Sign in to Campus Gear with your CUIMS details. To verify access to CUIMS, enter the CAPTCHA in Portal Feeder.
           </CampusGearText>
 
           <CampusGearText size={12} weight="700" style={{ marginBottom: 6, letterSpacing: 0.8, color: theme.muted }}>
             CUIMS USER ID
           </CampusGearText>
           <CampusGearInput
-            value={portal_user_id}
-            onChangeText={setPortal_user_id}
+            value={id}
+            onChangeText={id => updateForm({ id })}
+            editable={!busy}
             placeholder="e.g. 21CS001"
             autoCapitalize="none"
             autoCorrect={false}
@@ -211,16 +223,29 @@ export default function AccountScreen() {
           </CampusGearText>
           <CampusGearInput
             value={password}
-            onChangeText={setPassword}
+            onChangeText={password => updateForm({ password })}
             placeholder="••••••••"
             secureTextEntry
+            editable={!busy}
+            autoComplete="off"
             style={{ marginBottom: 8 }}
           />
 
           <CampusGearCheckboxRow
             checked={stayLoggedIn}
-            onToggle={() => setStayLoggedIn(!stayLoggedIn)}
+            onToggle={() => !busy && updateForm({ stayLoggedIn: !stayLoggedIn })}
             label="Stay signed in"
+            style={{ marginBottom: 4 }}
+          />
+          <CampusGearText size={13} color="muted" style={{ marginBottom: 8 }}>
+            {stayLoggedIn
+              ? "Keep the app session on this device and save encrypted CUIMS credentials on the server."
+              : "Use this session in memory only. The server removes saved CUIMS credentials and holds them temporarily for one attempt (up to 5 minutes)."}
+          </CampusGearText>
+          <CampusGearCheckboxRow
+            checked={consent}
+            onToggle={() => !busy && updateForm({ consent: !consent })}
+            label="I consent to linking CUIMS with the retention choice above."
             style={{ marginBottom: 12 }}
           />
 
@@ -229,7 +254,7 @@ export default function AccountScreen() {
             loading={busy}
             loadingTitle="Connecting…"
             onPress={connect}
-            disabled={busy}
+            disabled={!ready || busy || !consent}
           />
 
           {error && (

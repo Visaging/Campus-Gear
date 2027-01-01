@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -16,7 +17,9 @@ import {
   getPyqCourse,
   listPyqCourses,
   uploadPyqBatch,
-  type PyqBatchResult,
+  uploadPyqFile,
+  type BatchPaperInput,
+  type PyqBatchFailure,
   type PyqCourseDetail,
   type PyqCourseSummary,
 } from "@/lib/api";
@@ -24,13 +27,14 @@ import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, message
 
 const BOOKMARKS_KEY = "campusgear_pyq_bookmarks";
 const MAX_CLIENT_UPLOAD_BYTES = 7 * 1024 * 1024;
+const MAX_PAPERS = 10;
+const ACCEPT_FILES = ".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp,text/*";
 // Images are downscaled in the browser before upload: phone photos (3–8 MB)
 // drop to a few hundred KB, keeping the request small and fast. This also
 // keeps a multi-file batch under the API's request body limit.
 const IMAGE_MAX_DIMENSION = 2000;
 const IMAGE_COMPRESS_THRESHOLD_BYTES = 600 * 1024;
-// Base64 payload budget for one batch upload (JSON body limit on the API is 25 MB).
-const MAX_TOTAL_PAYLOAD_CHARS = 20 * 1024 * 1024;
+const MAX_BATCH_BYTES = 25 * 1024 * 1024;
 
 function bookmarksForCourse(courseId: string): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -58,7 +62,7 @@ function saveBookmarks(courseId: string, ids: Set<string>): void {
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Couldn't read that file."));
+    reader.onerror = reader.onabort = () => reject(new Error("Couldn't read that file."));
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
       const comma = result.indexOf(",");
@@ -120,23 +124,95 @@ async function prepareUploadFile(file: File): Promise<File> {
   }
 }
 
-type PaperDraft = {
+type FileDraft = {
   file: File | null;
   data_base64: string;
-  title: string;
-  year: string;
-  exam_type: string;
+  preparing: boolean;
   error: string | null;
 };
 
-const EMPTY_PAPER: PaperDraft = {
-  file: null,
-  data_base64: "",
-  title: "",
-  year: "",
-  exam_type: "final",
-  error: null,
+const EMPTY_FILE: FileDraft = { file: null, data_base64: "", preparing: false, error: null };
+
+async function readUpload(raw: File): Promise<FileDraft> {
+  try {
+    const file = await prepareUploadFile(raw);
+    if (!file.size || file.size > MAX_CLIENT_UPLOAD_BYTES) {
+      return { ...EMPTY_FILE, error: "Files must be nonempty and at most 7 MiB each after compression." };
+    }
+    const name = file.name.trim();
+    if (!name || [...name].length > 200) {
+      return { ...EMPTY_FILE, error: "Use a file name between 1 and 200 characters." };
+    }
+    const data_base64 = await fileToBase64(file);
+    if (data_base64) return { ...EMPTY_FILE, file, data_base64 };
+  } catch {
+    // A failed replacement must never fall back to the last readable file.
+  }
+  return { ...EMPTY_FILE, error: "Couldn't read that file." };
+}
+
+type PaperDraft = {
+  id: number;
+  upload: FileDraft;
+  failure?: string;
+  title: string;
+  year: string;
+  exam_type: string;
 };
+
+const EMPTY_PAPER: PaperDraft = { id: 0, upload: EMPTY_FILE, title: "", year: "", exam_type: "final" };
+
+function paperInputs(papers: PaperDraft[]): BatchPaperInput[] | string {
+  if (!papers.length || papers.length > MAX_PAPERS) return `Upload 1 to ${MAX_PAPERS} papers.`;
+  const inputs: BatchPaperInput[] = [];
+  for (const [index, paper] of papers.entries()) {
+    const { file, data_base64 } = paper.upload;
+    const label = `Paper ${index + 1}`;
+    if (!file || !data_base64) return `${label}: choose a readable file or remove this paper.`;
+    const title = paper.title.trim() || file.name.trim();
+    const exam_type = paper.exam_type.trim() || "final";
+    const yearText = paper.year.trim();
+    const year = yearText ? Number(yearText) : undefined;
+    if ([...title].length > 200) return `${label}: limit the title to 200 characters.`;
+    if ([...exam_type].length > 40) return `${label}: limit the exam type to 40 characters.`;
+    if (year !== undefined && (!/^\d+$/.test(yearText) || (year !== 0 && (year < 1950 || year > 2100)))) {
+      return `${label}: enter a year from 1950 to 2100, enter 0 or leave it blank.`;
+    }
+    inputs.push({ file_name: file.name.trim(), content_type: file.type || undefined, data_base64, title, year, exam_type });
+  }
+  return inputs;
+}
+
+const FAILURE_MESSAGES: Record<PyqBatchFailure["reason"], string> = {
+  no_content: "No readable questions found. Try a clearer file.",
+  timeout: "The reader timed out. Try again.",
+  provider_unavailable: "The reader is temporarily unavailable. Try again in a minute.",
+};
+
+async function retryPapers(token: string, course: PyqCourseDetail["course"], inputs: BatchPaperInput[]) {
+  const errors = new Map<number, string>();
+  let questions = 0;
+  // The single-file endpoint finds the saved syllabus by course name, not ID.
+  for (const [index, input] of inputs.entries()) {
+    try {
+      const result = await uploadPyqFile(token, {
+        course_name: course.name,
+        course_code: course.code || undefined,
+        ...input,
+      });
+      questions += result.questions_added;
+    } catch (err) {
+      errors.set(index, messageFrom(err, "Couldn't upload this paper. Try again."));
+    }
+  }
+  return {
+    course_id: course.id,
+    papers_created: inputs.length - errors.size,
+    questions_added: questions,
+    topics_created: 0,
+    errors,
+  };
+}
 
 export default function PyqOracle({ token, user }: ModuleViewProps) {
   const [courses, setCourses] = useState<PyqCourseSummary[]>([]);
@@ -152,10 +228,11 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
   const [showBatchForm, setShowBatchForm] = useState(false);
   const [courseName, setCourseName] = useState("");
   const [courseCode, setCourseCode] = useState("");
-  const [syllabusFile, setSyllabusFile] = useState<File | null>(null);
-  const [syllabusData, setSyllabusData] = useState<string>("");
-  const [syllabusFileError, setSyllabusFileError] = useState<string | null>(null);
-  const [papers, setPapers] = useState<PaperDraft[]>([{ ...EMPTY_PAPER }]);
+  const [retryCourse, setRetryCourse] = useState<PyqCourseDetail["course"] | null>(null);
+  const [syllabus, setSyllabus] = useState<FileDraft>(EMPTY_FILE);
+  const [papers, setPapers] = useState<PaperDraft[]>([EMPTY_PAPER]);
+  const nextPaperId = useRef(1);
+  const preparing = syllabus.preparing || papers.some((paper) => paper.upload.preparing);
   const [batchSaving, setBatchSaving] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -205,189 +282,140 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
     [bookmarked, detail],
   );
 
-  const resetBatchForm = useCallback(() => {
+  function closeBatchForm() {
+    setShowBatchForm(false);
     setCourseName("");
     setCourseCode("");
-    setSyllabusFile(null);
-    setSyllabusData("");
-    setSyllabusFileError(null);
-    setPapers([{ ...EMPTY_PAPER }]);
+    setRetryCourse(null);
+    setSyllabus(EMPTY_FILE);
+    setPapers([EMPTY_PAPER]);
     setBatchError(null);
-  }, []);
+    setNotice(null);
+  }
 
-  const addPaper = useCallback(() => {
-    setPapers((prev) => [...prev, { ...EMPTY_PAPER }]);
-  }, []);
+  function cancelBatchForm() {
+    closeBatchForm();
+    // Refresh only on leaving retry mode: a library error must not hide unsaved drafts.
+    if (retryCourse) void loadCourses();
+  }
 
-  const removePaper = useCallback((index: number) => {
-    setPapers((prev) => prev.filter((_, i) => i !== index));
-    if (papers.length === 1) {
-      setPapers([{ ...EMPTY_PAPER }]);
+  function addPaper() {
+    const id = nextPaperId.current++;
+    setPapers((prev) => prev.length < MAX_PAPERS ? [...prev, { ...EMPTY_PAPER, id }] : prev);
+  }
+
+  function removePaper(id: number) {
+    setPapers((prev) => prev.filter((paper) => paper.id !== id));
+    setBatchError(null);
+  }
+
+  function updatePaperField(id: number, patch: Partial<PaperDraft>) {
+    setPapers((prev) => prev.map((paper) => paper.id === id ? { ...paper, ...patch } : paper));
+  }
+
+  async function handleFileChange(event: ChangeEvent<HTMLInputElement>, paper?: PaperDraft) {
+    const raw = event.target.files?.[0];
+    event.target.value = "";
+    if (!raw) return;
+    setBatchError(null);
+    // Each selection owns a distinct pending object. Replace, remove and reset
+    // all detach it, so an older read cannot write to a newer draft.
+    const pending = { ...EMPTY_FILE, preparing: true };
+    if (!paper) {
+      setSyllabus(pending);
+      const upload = await readUpload(raw);
+      setSyllabus((current) => current === pending ? upload : current);
+      return;
     }
-  }, [papers.length]);
+    const title = paper.title === paper.upload.file?.name ? "" : paper.title;
+    updatePaperField(paper.id, { upload: pending, title, failure: undefined });
+    const upload = await readUpload(raw);
+    setPapers((prev) => prev.map((draft) => draft.upload === pending
+      ? { ...draft, upload, title: draft.title || upload.file?.name || "" }
+      : draft));
+  }
 
-  const updatePaperField = useCallback(
-    (index: number, patch: Partial<PaperDraft>) => {
-      setPapers((prev) => prev.map((d, i) => (i === index ? { ...d, ...patch } : d)));
-    },
-    [],
-  );
+  async function handleBatchSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (batchSaving || preparing || detailLoading) return;
 
-  const handleSyllabusFileChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const raw = event.target.files?.[0];
-      event.target.value = "";
-      if (!raw) return;
-      // Large photos are fine — they get downscaled below. Only non-image
-      // files (PDF/text) are held to the raw 7 MB limit up front.
-      if (!raw.type.startsWith("image/") && raw.size > MAX_CLIENT_UPLOAD_BYTES) {
-        setSyllabusFileError("File exceeds the 7 MB limit.");
-        setSyllabusFile(null);
-        setSyllabusData("");
-        return;
-      }
-      setSyllabusFileError(null);
-      try {
-        const file = await prepareUploadFile(raw);
-        if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
-          setSyllabusFileError("File exceeds the 7 MB limit even after compression.");
-          setSyllabusFile(null);
-          setSyllabusData("");
+    const name = retryCourse?.name ?? courseName.trim();
+    const code = retryCourse?.code ?? courseCode.trim();
+    if (!name || [...name].length > 120) {
+      setBatchError("Enter a course name between 1 and 120 characters.");
+      return;
+    }
+    if ([...code].length > 32) {
+      setBatchError("Limit the course code to 32 characters.");
+      return;
+    }
+    const inputs = paperInputs(papers);
+    if (typeof inputs === "string") {
+      setBatchError(inputs);
+      return;
+    }
+
+    setBatchSaving(true);
+    setBatchError(null);
+    setNotice(null);
+    try {
+      let result;
+      if (retryCourse) {
+        result = await retryPapers(token, retryCourse, inputs);
+      } else {
+        if (!syllabus.file || !syllabus.data_base64) {
+          setBatchError("Upload a readable syllabus file (PDF, image, or text).");
           return;
         }
-        const data_base64 = await fileToBase64(file);
-        setSyllabusFile(file);
-        setSyllabusData(data_base64);
-      } catch {
-        setSyllabusFileError("Couldn't read that file.");
-      }
-    },
-    [],
-  );
-
-  const handlePaperFileChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>, index: number) => {
-      const raw = event.target.files?.[0];
-      event.target.value = "";
-      if (!raw) return;
-      // Large photos are fine — they get downscaled below. Only non-image
-      // files (PDF/text) are held to the raw 7 MB limit up front.
-      if (!raw.type.startsWith("image/") && raw.size > MAX_CLIENT_UPLOAD_BYTES) {
-        updatePaperField(index, { error: "File exceeds the 7 MB limit.", file: null, data_base64: "" });
-        return;
-      }
-      try {
-        const file = await prepareUploadFile(raw);
-        if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
-          updatePaperField(index, {
-            error: "File exceeds the 7 MB limit even after compression.",
-            file: null,
-            data_base64: "",
-          });
-          return;
-        }
-        const data_base64 = await fileToBase64(file);
-        updatePaperField(index, {
-          file,
-          data_base64,
-          error: null,
-          title: file.name || "",
-        });
-      } catch {
-        updatePaperField(index, { error: "Couldn't read that file.", file: null, data_base64: "" });
-      }
-    },
-    [updatePaperField],
-  );
-
-  const handleBatchSubmit = useCallback(
-    async (event: FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      if (batchSaving) return;
-
-      const name = courseName.trim();
-      if (!name) {
-        setBatchError("Enter the course name.");
-        return;
-      }
-      if (!syllabusFile) {
-        setBatchError("Upload a syllabus file (PDF, image, or text).");
-        return;
-      }
-      if (!syllabusData) {
-        setBatchError("Syllabus file could not be read.");
-        return;
-      }
-
-      const validPapers = papers.filter((p) => p.file && p.data_base64);
-      if (validPapers.length === 0) {
-        setBatchError("Upload at least one paper file.");
-        return;
-      }
-
-      // Guard against requests the API would reject mid-upload (connection
-      // reset → opaque "can't reach server" error in the browser).
-      const payloadChars =
-        syllabusData.length +
-        validPapers.reduce((sum, p) => sum + p.data_base64.length, 0);
-      if (payloadChars > MAX_TOTAL_PAYLOAD_CHARS) {
-        setBatchError(
-          "This upload is too large (max ~15 MB of files total). Remove a paper or upload smaller files.",
-        );
-        return;
-      }
-
-      setBatchSaving(true);
-      setBatchError(null);
-      setNotice(null);
-      try {
-        const res = await uploadPyqBatch(token, {
+        const request = {
           course_name: name,
-          course_code: courseCode.trim() || undefined,
-          papers: validPapers.map((p) => ({
-            file_name: p.file!.name,
-            content_type: p.file!.type || undefined,
-            data_base64: p.data_base64,
-            title: p.title.trim() || p.file!.name,
-            year: Number(p.year.trim()) || undefined,
-            exam_type: p.exam_type.trim() || "final",
-          })),
-          year: undefined,
-          syllabus_file_name: syllabusFile.name,
-          syllabus_content_type: syllabusFile.type || undefined,
-          syllabus_data_base64: syllabusData,
-        });
-
-        setShowBatchForm(false);
-        resetBatchForm();
-        setNotice(
-          `Batch upload complete — ${res.papers_created} paper${res.papers_created === 1 ? "" : "s"}` +
-            `, ${res.questions_added} question${res.questions_added === 1 ? "" : "s"}` +
-            (res.topics_created > 0 ? `, ${res.topics_created} new topic${res.topics_created === 1 ? "" : "s"}` : "") +
-            ".",
-        );
-        await loadCourses();
-        setDetail(null);
-        await openCourse(res.course_id);
-      } catch (err) {
-        setBatchError(messageFrom(err, "Batch upload failed. Try again."));
-      } finally {
-        setBatchSaving(false);
+          course_code: code || undefined,
+          papers: inputs,
+          syllabus_file_name: syllabus.file.name.trim(),
+          syllabus_content_type: syllabus.file.type || undefined,
+          syllabus_data_base64: syllabus.data_base64,
+        };
+        // Base64 is unescaped ASCII. Only encode the metadata to avoid copying the files twice.
+        const base64Bytes = inputs.reduce((sum, p) => sum + p.data_base64.length, syllabus.data_base64.length);
+        const metadata = JSON.stringify(request, (key, value) => key.endsWith("data_base64") ? "" : value);
+        if (base64Bytes + new TextEncoder().encode(metadata).length > MAX_BATCH_BYTES) {
+          setBatchError("This upload exceeds 25 MiB after encoding. Remove a paper or upload smaller files.");
+          return;
+        }
+        const batch = await uploadPyqBatch(token, request);
+        const errors = new Map<number, string>();
+        for (const { index, reason } of batch.failures ?? []) {
+          errors.set(index, FAILURE_MESSAGES[reason] ?? "Couldn't read this paper. Try again.");
+        }
+        result = { ...batch, errors };
       }
-    },
-    [
-      batchSaving,
-      courseCode,
-      courseName,
-      loadCourses,
-      openCourse,
-      papers,
-      resetBatchForm,
-      syllabusData,
-      syllabusFile,
-      token,
-    ],
-  );
+
+      const { course_id, papers_created, questions_added, topics_created, errors } = result;
+      const counts = `${papers_created} paper${papers_created === 1 ? "" : "s"}, ` +
+        `${questions_added} question${questions_added === 1 ? "" : "s"}` +
+        (topics_created ? `, ${topics_created} new topic${topics_created === 1 ? "" : "s"}` : "");
+      if (errors.size) {
+        // Batch indices refer to the original request, even when filenames repeat.
+        setPapers(papers.flatMap((paper, index) =>
+          errors.has(index) ? [{ ...paper, failure: errors.get(index) }] : []));
+        setRetryCourse({ id: course_id, name, code });
+        setSyllabus(EMPTY_FILE);
+        const failed = `${errors.size} paper${errors.size === 1 ? "" : "s"} failed.`;
+        if (papers_created) setNotice(`Saved ${counts}. ${failed}`);
+        else setBatchError(failed);
+        return;
+      }
+
+      closeBatchForm();
+      setNotice(`${retryCourse ? "Retry" : "Batch upload"} complete — ${counts}.`);
+      await loadCourses();
+      await openCourse(course_id);
+    } catch (err) {
+      setBatchError(messageFrom(err, "Batch upload failed. Try again."));
+    } finally {
+      setBatchSaving(false);
+    }
+  }
 
   if (loading) return <Loading label="Loading your PYQ library…" />;
 
@@ -405,16 +433,15 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
   }
 
   if (detail) {
-    const shareRef = detail.papers[0]?.id ?? detail.course.id;
-    const shownQuestions = detail.questions.slice(0, 20);
-    const remaining = detail.questions.length - shownQuestions.length;
-
+    const paperId = detail.papers[0]?.id?.trim();
     const outOfSyllabusQuestions = detail.questions.filter(
       (q) => q.out_of_syllabus,
     );
     const syllabusQuestions = detail.questions.filter(
       (q) => !q.out_of_syllabus,
     );
+    const shownQuestions = syllabusQuestions.slice(0, 20);
+    const remaining = syllabusQuestions.length - shownQuestions.length;
 
     return (
       <div className="mod-stack">
@@ -498,7 +525,6 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
           ) : (
             <ol className="mod-list mod-numbered">
               {shownQuestions
-                .filter((q) => !q.out_of_syllabus)
                 .map((question) => (
                   <li key={question.id} className="card panel-print mod-item">
                     <div className="mod-item-head">
@@ -520,8 +546,8 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                 ))}
             </ol>
           )}
-          {syllabusQuestions.length > shownQuestions.length ? (
-            <p className="muted">…and more syllabus-tagged questions</p>
+          {remaining > 0 ? (
+            <p className="muted">…and {remaining} more syllabus-tagged question{remaining === 1 ? "" : "s"}</p>
           ) : null}
         </Panel>
 
@@ -560,28 +586,35 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
           </details>
         ) : null}
 
-        <ShareBlock shareType="mock_paper" refId={shareRef} ownerId={user.id} label="Share mock paper" />
+        {paperId ? (
+          <ShareBlock shareType="mock_paper" refId={paperId} ownerId={user.id} label="Share mock paper" />
+        ) : null}
       </div>
     );
   }
 
   return (
     <div className="mod-stack">
-      <SuccessNote message={notice} />
+      {retryCourse ? (
+        <p className="mod-panel-sub" role="status">{notice}</p>
+      ) : <SuccessNote message={notice} />}
 
       {detailLoading ? <Loading label="Loading course…" /> : null}
       {detailError ? <ErrorNote message={detailError} /> : null}
 
       <Panel className="mod-toolbar-panel">
         <div className="mod-actions mod-actions--between">
-          <p className="mod-panel-sub">Your PYQ courses ({courses.length})</p>
+          <p className="mod-panel-sub">
+            {retryCourse ? `Saved course: ${retryCourse.name}` : `Your PYQ courses (${courses.length})`}
+          </p>
           <div className="mod-actions" style={{ marginTop: 0 }}>
             <button
               type="button"
               className={showBatchForm ? "btn-ghost" : "btn-primary"}
-              onClick={() => {
-                setShowBatchForm((prev) => !prev);
-                if (showBatchForm) resetBatchForm();
+              disabled={batchSaving || detailLoading}
+              onClick={showBatchForm ? cancelBatchForm : () => {
+                setNotice(null);
+                setShowBatchForm(true);
               }}
             >
               {showBatchForm ? "Close upload" : "+ Upload syllabus + papers"}
@@ -592,8 +625,10 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
 
       {showBatchForm ? (
         <Panel
-          title="Upload syllabus + papers"
-          subtitle="Upload one syllabus file and multiple past-paper files in one go. Questions are matched to your syllabus topics automatically."
+          title={retryCourse ? "Retry failed papers" : "Upload syllabus + papers"}
+          subtitle={retryCourse
+            ? "Your syllabus and accepted papers are saved. Retry the remaining files or replace them below."
+            : "Upload one syllabus file and multiple past-paper files in one go. Questions are matched to your syllabus topics automatically."}
         >
           <form onSubmit={handleBatchSubmit} noValidate>
             <div className="mod-field-row">
@@ -604,9 +639,10 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                   className="input"
                   type="text"
                   placeholder="e.g. Operating Systems"
-                  value={courseName}
+                  value={retryCourse?.name ?? courseName}
                   onChange={(e) => setCourseName(e.target.value)}
                   maxLength={120}
+                  disabled={batchSaving || !!retryCourse}
                   required
                 />
               </div>
@@ -617,44 +653,47 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                   className="input"
                   type="text"
                   placeholder="CSE301"
-                  value={courseCode}
+                  value={retryCourse?.code ?? courseCode}
                   onChange={(e) => setCourseCode(e.target.value)}
-                  maxLength={40}
+                  maxLength={32}
+                  disabled={batchSaving || !!retryCourse}
                 />
               </div>
             </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="batch-syllabus-file">
-                Syllabus file (PDF, PNG, JPEG, WebP, TXT, MD — max 7 MB) *
-              </label>
-              <input
-                id="batch-syllabus-file"
-                className="input"
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,application/pdf,image/*,text/plain"
-                onChange={(e) => void handleSyllabusFileChange(e)}
-                disabled={batchSaving}
-                required
-              />
-              {syllabusFile && (
-                <p className="mod-panel-sub">
-                  {syllabusFile.name} · {(syllabusFile.size / 1024).toFixed(1)} KB
-                </p>
-              )}
-              <div aria-live="polite">
-                <ErrorNote message={syllabusFileError} />
+            {!retryCourse && (
+              <div className="field">
+                <label className="field-label" htmlFor="batch-syllabus-file">
+                  Syllabus file (PDF, PNG, JPEG, WebP, TXT, MD, CSV — max 7 MiB) *
+                </label>
+                <input
+                  id="batch-syllabus-file"
+                  className="input"
+                  type="file"
+                  accept={ACCEPT_FILES}
+                  onChange={(e) => void handleFileChange(e)}
+                  disabled={batchSaving}
+                  required
+                />
+                {syllabus.file && (
+                  <p className="mod-panel-sub">
+                    {syllabus.file.name} · {(syllabus.file.size / 1024).toFixed(1)} KB
+                  </p>
+                )}
+                <div aria-live="polite">
+                  <ErrorNote message={syllabus.error} />
+                </div>
               </div>
-            </div>
+            )}
 
             <h3 className="mod-subhead">Past-paper files</h3>
             <p className="mod-panel-sub">
-              Upload one or more past-paper files. Each file is parsed for questions and
-              matched to your syllabus topics.
+              {retryCourse ? "Only the papers below will be sent, up to 7 MiB each." :
+                `Upload 1–${MAX_PAPERS} past-paper files, up to 7 MiB each. Questions are matched to your syllabus topics.`}
             </p>
             <ul className="mod-list">
               {papers.map((paper, index) => (
-                <li key={index} className="card panel-print mod-item">
+                <li key={paper.id} className="card panel-print mod-item">
                   <div className="field">
                     <label className="field-label" htmlFor={`batch-paper-${index}`}>
                       Paper {index + 1} file *
@@ -663,16 +702,16 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                       id={`batch-paper-${index}`}
                       className="input"
                       type="file"
-                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,application/pdf,image/*,text/plain"
-                      onChange={(e) => void handlePaperFileChange(e, index)}
+                      accept={ACCEPT_FILES}
+                      onChange={(e) => void handleFileChange(e, paper)}
                       disabled={batchSaving}
                     />
-                    {paper.file && (
+                    {paper.upload.file && (
                       <p className="mod-panel-sub">
-                        {paper.file.name} · {(paper.file.size / 1024).toFixed(1)} KB
+                        {paper.upload.file.name} · {(paper.upload.file.size / 1024).toFixed(1)} KB
                       </p>
                     )}
-                    {paper.error && <ErrorNote message={paper.error} />}
+                    <ErrorNote message={paper.failure ?? paper.upload.error} />
                   </div>
                   <div className="mod-field-row">
                     <div className="field">
@@ -683,9 +722,9 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                         id={`batch-paper-title-${index}`}
                         className="input"
                         type="text"
-                        placeholder={paper.file?.name || "untitled"}
+                        placeholder={paper.upload.file?.name || "untitled"}
                         value={paper.title}
-                        onChange={(e) => updatePaperField(index, { title: e.target.value })}
+                        onChange={(e) => updatePaperField(paper.id, { title: e.target.value })}
                         disabled={batchSaving}
                         maxLength={200}
                       />
@@ -697,14 +736,12 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                       <input
                         id={`batch-paper-year-${index}`}
                         className="input"
-                        type="number"
+                        type="text"
                         inputMode="numeric"
                         placeholder="2024"
                         value={paper.year}
-                        onChange={(e) => updatePaperField(index, { year: e.target.value })}
+                        onChange={(e) => updatePaperField(paper.id, { year: e.target.value })}
                         disabled={batchSaving}
-                        min={1950}
-                        max={2100}
                       />
                     </div>
                     <div className="field">
@@ -717,7 +754,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                         type="text"
                         placeholder="final"
                         value={paper.exam_type}
-                        onChange={(e) => updatePaperField(index, { exam_type: e.target.value })}
+                        onChange={(e) => updatePaperField(paper.id, { exam_type: e.target.value })}
                         disabled={batchSaving}
                         maxLength={40}
                       />
@@ -728,7 +765,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                       <button
                         type="button"
                         className="btn-ghost"
-                        onClick={() => removePaper(index)}
+                        onClick={() => removePaper(paper.id)}
                         disabled={batchSaving}
                       >
                         Remove paper
@@ -739,38 +776,36 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
               ))}
             </ul>
 
-            <div className="mod-actions">
-              <button
-                type="button"
-                className="btn-outline"
-                onClick={addPaper}
-                disabled={batchSaving}
-              >
-                + Add another paper
-              </button>
-            </div>
+            {!retryCourse && (
+              <div className="mod-actions">
+                <button
+                  type="button"
+                  className="btn-outline"
+                  onClick={addPaper}
+                  disabled={batchSaving || papers.length >= MAX_PAPERS}
+                >
+                  + Add another paper
+                </button>
+              </div>
+            )}
 
             <div aria-live="polite">
+              {preparing && <p className="mod-panel-sub">Preparing files…</p>}
               <ErrorNote message={batchError} />
             </div>
 
             <div className="mod-actions">
-              <button type="submit" className="btn-primary" disabled={batchSaving}>
+              <button type="submit" className="btn-primary" disabled={batchSaving || preparing || detailLoading}>
                 {batchSaving ? (
                   <>
                     <span className="spinner" aria-hidden="true" /> Processing…
                   </>
-                ) : (
-                  "Upload syllabus + papers"
-                )}
+                ) : retryCourse ? "Retry failed papers" : "Upload syllabus + papers"}
               </button>
               <button
                 type="button"
                 className="btn-ghost"
-                onClick={() => {
-                  setShowBatchForm(false);
-                  resetBatchForm();
-                }}
+                onClick={cancelBatchForm}
                 disabled={batchSaving}
               >
                 Cancel
@@ -778,14 +813,15 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
             </div>
             {batchSaving ? (
               <p className="mod-panel-sub">
-                Reading your files and matching questions to the syllabus — this can take up to a minute.
+                {retryCourse ? "Retrying one paper at a time…" :
+                  "Reading your files and matching questions to the syllabus — this can take up to a minute."}
               </p>
             ) : null}
           </form>
         </Panel>
       ) : null}
 
-      {courses.length === 0 ? (
+      {retryCourse ? null : courses.length === 0 ? (
         <Panel>
           <EmptyBlock icon="📚" title="No PYQ papers yet">
             <p>
@@ -814,7 +850,7 @@ export default function PyqOracle({ token, user }: ModuleViewProps) {
                     setNotice(null);
                     void openCourse(course.id);
                   }}
-                  disabled={detailLoading}
+                  disabled={detailLoading || batchSaving}
                 >
                   {detailLoading ? (
                     <>

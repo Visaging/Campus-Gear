@@ -2,7 +2,6 @@ name: Worker
 
 on:
   schedule:
-    - cron: '0 1 * * *'      # portal-sync — daily
     - cron: '0 2,14 * * *'   # scrape-opportunities — twice daily
     - cron: '30 2 * * *'     # ocr-pipeline — daily sweep of pending uploads
     - cron: '0 */6 * * *'    # send-reminders — every 6 hours
@@ -15,7 +14,6 @@ on:
         default: all
         options:
           - all
-          - portal-sync
           - scrape-opportunities
           - ocr-pipeline
           - send-reminders
@@ -54,7 +52,6 @@ jobs:
             cmd="${{ github.event.inputs.command }}"
           else
             case "${{ github.event.schedule }}" in
-              '0 1 * * *') cmd="portal-sync" ;;
               '0 2,14 * * *') cmd="scrape-opportunities" ;;
               '30 2 * * *') cmd="ocr-pipeline" ;;
               '0 */6 * * *') cmd="send-reminders" ;;
@@ -69,7 +66,6 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           LIBSQL_AUTH_TOKEN: ${{ secrets.LIBSQL_AUTH_TOKEN }}
-          PORTAL_CRED_KEY: ${{ secrets.PORTAL_CRED_KEY }}
         run: |
           set -euo pipefail
           if [ -z "${DATABASE_URL:-}" ]; then
@@ -84,10 +80,6 @@ jobs:
               fi
               ;;
           esac
-          if [ -z "${PORTAL_CRED_KEY:-}" ]; then
-            echo "::error::PORTAL_CRED_KEY repository secret is required and must match the Render API value"
-            exit 1
-          fi
 
       - name: Install PaddleOCR runtime (RapidOCR) for OCR pipeline
         if: steps.plan.outputs.command == 'ocr-pipeline' || steps.plan.outputs.command == 'all'
@@ -102,7 +94,6 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           LIBSQL_AUTH_TOKEN: ${{ secrets.LIBSQL_AUTH_TOKEN }}
-          PORTAL_CRED_KEY: ${{ secrets.PORTAL_CRED_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           # Optional local OCR model directory (text-detection.rten / text-recognition.rten).
@@ -120,16 +111,14 @@ jobs:
         run: |
           set -euo pipefail
           BIN=./target/release/worker
+          # Six-hour cadence plus 15 minutes of scheduler jitter; reminder_log deduplicates.
+          reminder_window=375
           case "${{ steps.plan.outputs.command }}" in
             all)
-              $BIN portal-sync
               $BIN scrape-opportunities --source all
               $BIN ocr-pipeline --status pending
-              $BIN send-reminders
+              $BIN send-reminders --within-minutes "$reminder_window"
               $BIN generate-pdfs --kind all
-              ;;
-            portal-sync)
-              $BIN portal-sync
               ;;
             scrape-opportunities)
               $BIN scrape-opportunities --source all
@@ -138,7 +127,7 @@ jobs:
               $BIN ocr-pipeline --status pending
               ;;
             send-reminders)
-              $BIN send-reminders
+              $BIN send-reminders --within-minutes "$reminder_window"
               ;;
             generate-pdfs)
               $BIN generate-pdfs --kind all

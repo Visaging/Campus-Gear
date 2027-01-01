@@ -7,7 +7,6 @@ hard startup failure instead of silently falling back.
 
 import os
 import logging
-from typing import List
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +19,6 @@ def is_production() -> bool:
     return False
 
 
-PRODUCTION = is_production()
-
 # ── Required secrets ──────────────────────────────────────────────
 
 DEV_JWT_SECRET = b"dev-secret-change-in-production"
@@ -30,10 +27,10 @@ DEV_PORTAL_CRED_KEY = b"dev-portal-cred-key-do-not-use!!"
 
 def jwt_secret() -> bytes:
     """Signing/verifying secret for JWTs (HS256)."""
-    val = os.getenv("JWT_SECRET", "").strip()
-    if val:
+    val = os.getenv("JWT_SECRET", "")
+    if val.strip():
         return val.encode()
-    if PRODUCTION:
+    if is_production():
         raise RuntimeError("JWT_SECRET must be set when running in production")
     logger.warning(
         "JWT_SECRET is not set — using insecure dev fallback (do not use in production)"
@@ -46,16 +43,13 @@ def portal_cred_key() -> bytes:
 
     Accepts 64 hex chars (with or without 0x) or a raw 32-byte string.
     """
-    val = os.getenv("PORTAL_CRED_KEY", "").strip()
-    if val:
-        raw = val[2:] if val.startswith("0x") else val
-        try:
-            decoded = bytes.fromhex(raw)
-        except ValueError:
-            decoded = raw.encode()
-        if len(decoded) == 32:
-            return decoded
-    if PRODUCTION:
+    val = os.getenv("PORTAL_CRED_KEY", "")
+    if val.strip() and len(val.encode()) == 32:
+        return val.encode()
+    raw = val.strip().removeprefix("0x")
+    if len(raw) == 64 and all(c in '0123456789abcdefABCDEF' for c in raw):
+        return bytes.fromhex(raw)
+    if is_production():
         raise RuntimeError(
             "PORTAL_CRED_KEY must be 32 bytes (64 hex chars or a raw 32-byte value)"
         )
@@ -68,25 +62,36 @@ def portal_cred_key() -> bytes:
 
 def database_url() -> str:
     val = os.getenv("DATABASE_URL", "").strip()
-    if not val and PRODUCTION:
+    if not val and is_production():
         raise RuntimeError("DATABASE_URL must be set when running in production")
     return val or "file:./data/app.db"
 
 
 def turso_auth_token() -> str | None:
-    return os.getenv("TURSO_AUTH_TOKEN") or os.getenv("LIBSQL_AUTH_TOKEN")
+    return (os.getenv('TURSO_AUTH_TOKEN', '').strip()
+            or os.getenv('LIBSQL_AUTH_TOKEN', '').strip() or None)
 
 
 # ── Optional AI config ────────────────────────────────────────────
+
+_LIMITS = {'PYQ_VISION_CONCURRENCY': (3, 4), 'PYQ_MATCH_CONCURRENCY': (4, 8)}
+
+
+def concurrency(name: str) -> int:
+    default, cap = _LIMITS[name]
+    try:
+        value = int(os.getenv(name, ''))
+    except ValueError:
+        return default
+    return min(value, cap) if value > 0 else default
+
 
 def openrouter_api_key() -> str | None:
     return os.getenv("OPENROUTER_API_KEY") or None
 
 
 def openrouter_model() -> str:
-    # Vision-capable model used for paper/syllabus extraction.
-    # particle-ai/particle-1 accepts image input (text+image->text).
-    return os.getenv("OPENROUTER_MODEL", "").strip() or "particle-ai/particle-1"
+    return os.getenv("OPENROUTER_MODEL", "").strip() or "particle-ai/particle-1:free"
 
 
 def openrouter_fallback_model() -> str:

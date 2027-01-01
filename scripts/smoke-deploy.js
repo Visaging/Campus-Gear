@@ -1,24 +1,9 @@
-// Post-deployment smoke test for the Phase C card-free stack.
-//
-// Usage:
-//   node scripts/smoke-deploy.js https://<service>.onrender.com [https://<project>.pages.dev]
-//   API_BASE=https://<service>.onrender.com SITE_BASE=https://<project>.pages.dev node scripts/smoke-deploy.js
-//
-// Checks:
-//   1. GET  /health                         (Render service up; cold starts may take ~60s)
-//   2. POST /auth/register + /auth/login    (writes to the remote database through the API)
-//   3. GET  /auth/me                        (JWT signing/verifying works)
-//   4. POST /share + GET /share/<slug>      (DB write + read roundtrip)
-//   5. GET  <site>/s/ and <site>/s/<slug>   (Cloudflare Pages static shell + /s/* rewrite)
-//
-// Optional env:
-//   SMOKE_EMAIL / SMOKE_PASSWORD  login as an existing account instead of creating
-//                                 a throwaway smoke-<timestamp>@example.com user.
-//   SMOKE_TIMEOUT_MS              per-request timeout (default 90000 for cold start)
-//
-// Never prints tokens or passwords. Exits non-zero if any check fails.
+// node scripts/smoke-deploy.js <api-base> [site-base]
+// Read-only by default. SMOKE_ENV and SMOKE_COMMIT pin the expected deployment.
+// SMOKE_WRITES=1 creates persistent test records; use a disposable database only.
 "use strict";
 
+const { randomUUID } = require("node:crypto");
 const API_BASE = normalizeBase(
   process.argv[2] || process.env.API_BASE || process.env.EXPO_PUBLIC_API_URL || ""
 );
@@ -52,6 +37,7 @@ function fail(name, detail) {
 
 async function request(url, options = {}) {
   const res = await fetch(url, {
+    redirect: "error",
     ...options,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -76,144 +62,120 @@ async function check(name, fn) {
   }
 }
 
-function expectStatus(r, expected, label) {
-  if (!expected.includes(r.res.status)) {
-    const body = r.text.replace(/\s+/g, " ").slice(0, 200);
-    throw new Error(`${label} returned HTTP ${r.res.status}: ${body}`);
+function ensure(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function api(path, { token, body, status = 200 } = {}) {
+  const headers = {};
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (body) headers["content-type"] = "application/json";
+  const method = body ? "POST" : "GET";
+  const { res, json } = await request(API_BASE + path, { method, headers, body: JSON.stringify(body) });
+  const route = path.startsWith("/share/") ? "/share/<slug>" : path;
+  ensure([status].flat().includes(res.status), `${method} ${route} returned HTTP ${res.status}`);
+  ensure(json && typeof json === "object", `${route} did not return JSON`);
+  return json;
+}
+
+async function readiness() {
+  const health = await api("/health");
+  ensure(health.status === "ok" && health.service === "campusgear-api" && health.runtime === "fastapi",
+    "Expected the Campus Gear FastAPI service");
+  const { SMOKE_ENV, SMOKE_COMMIT } = process.env;
+  ensure(!SMOKE_ENV || health.env === SMOKE_ENV, "Unexpected environment");
+  ensure(!SMOKE_COMMIT || health.commit === SMOKE_COMMIT, "Missing or unexpected deployed commit");
+  return "FastAPI runtime and requested deployment markers match";
+}
+
+async function contracts() {
+  const { paths } = await api("/openapi.json");
+  const required = {
+    get: ["/auth/me", "/portal/status", "/pyq", "/pyq/{course_id}", "/share/{slug}"],
+    post: ["/auth/register", "/auth/login", "/pyq/upload", "/pyq/batch-upload", "/pyq/ai-topic-summary", "/share"],
+  };
+  for (const [method, routes] of Object.entries(required)) {
+    for (const route of routes) ensure(paths?.[route]?.[method], `Missing ${method} ${route}`);
   }
+  for (const route of ["/auth/me", "/pyq", "/portal/status"]) await api(route, { status: 401 });
+}
+
+async function disposableChecks() {
+  const { SMOKE_EMAIL, SMOKE_PASSWORD } = process.env;
+  ensure(Boolean(SMOKE_EMAIL) === Boolean(SMOKE_PASSWORD), "Provide both test credentials or neither");
+  const email = SMOKE_EMAIL || `smoke-${randomUUID()}@example.com`;
+  const password = SMOKE_PASSWORD || randomUUID();
+  let registered;
+  if (!SMOKE_EMAIL) {
+    registered = await api("/auth/register", {
+      body: { email, password, name: "Deploy Smoke Test" }, status: [200, 201],
+    });
+    ensure(registered.user_id, "Missing registration ID");
+  }
+  const { access_token: token } = await api("/auth/login", { body: { email, password } });
+  ensure(token, "Missing login token");
+  const me = await api("/auth/me", { token });
+  ensure(me.id && me.email === email.toLowerCase() && (!registered || me.id === registered.user_id),
+    "Current user does not match login");
+  const portal = await api("/portal/status", { token });
+  ensure(portal.adapter === "CUIMS" && portal.automated === false, "Unexpected portal mode");
+  pass("Authentication, current user and portal status");
+
+  const title = "Synthetic Paper";
+  const question = "Explain Dijkstra's algorithm.";
+  const paper = await api("/pyq/upload", { token, body: {
+    course_name: "Deployment Smoke", course_code: "SMOKE", year: 2026, exam_type: "final", title,
+    questions: [{ question_text: question, marks: 8, topic_name: "Graphs" }],
+  } });
+  ensure(paper.course_id && paper.paper_id && paper.questions_added === 1, "Manual upload incomplete");
+  const detail = await api(`/pyq/${encodeURIComponent(paper.course_id)}`, { token });
+  ensure(detail.papers.some(p => p.id === paper.paper_id && p.title === title) &&
+    detail.questions.some(q => q.question_text === question && q.marks === 8), "Paper not persisted");
+  pass("Manual paper and course detail");
+
+  const { slug } = await api("/share", { token, status: [200, 201], body: {
+    share_type: "mock_paper", owner_id: me.id, ref_id: paper.paper_id, expires_in_minutes: 5,
+  } });
+  ensure(slug, "Missing share slug");
+  const shared = await api(`/share/${encodeURIComponent(slug)}`);
+  ensure(shared.slug === slug && shared.share_type === "mock_paper" && shared.payload?.paper_id === paper.paper_id &&
+    shared.payload.title === title && shared.payload.questions.some(q => q.question_text === question),
+    "Shared paper content does not match the upload");
+  pass("Authenticated publication and public paper content");
+
+  const encode = text => Buffer.from(text).toString("base64");
+  const batch = await api("/pyq/batch-upload", { token, body: {
+    course_name: `Batch ${randomUUID()}`, year: 2026, exam_type: "final",
+    syllabus_file_name: "topics.txt", syllabus_data_base64: encode("Graphs, Trees"),
+    papers: [
+      { file_name: "cover.txt", data_base64: encode("Section A. Answer all questions.") },
+      { file_name: "paper.txt", data_base64: encode("Q1: Explain Dijkstra. (8 marks)") },
+    ],
+  } });
+  ensure(batch.course_id && batch.papers_created === 1 && batch.questions_added === 1 &&
+    batch.failures?.length === 1 && batch.failures[0].index === 0 && batch.failures[0].reason === "no_content",
+    "Incorrect partial batch result");
+  const saved = await api(`/pyq/${encodeURIComponent(batch.course_id)}`, { token });
+  ensure(saved.papers.length === 1 && saved.questions.length === 1 && saved.questions[0].question_text.includes("Dijkstra"),
+    "Incorrect partial batch persistence");
 }
 
 async function main() {
-  console.log(`API:  ${API_BASE}`);
-  console.log(`Site: ${SITE_BASE || "(skipped — pass a site URL to check Cloudflare Pages)"}`);
-  console.log("");
-
-  const healthy = await check("API /health", async () => {
-    const r = await request(`${API_BASE}/health`);
-    expectStatus(r, [200], "GET /health");
-    if (!r.json || r.json.status !== "ok") {
-      throw new Error(`unexpected body: ${r.text.slice(0, 120)}`);
-    }
-    return 'status "ok"';
-  });
-
-  if (!healthy) {
-    console.error("\nAPI is not reachable; skipping dependent checks.");
-    finish();
-    return;
-  }
-
-  const email =
-    process.env.SMOKE_EMAIL || `smoke-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
-  const password = process.env.SMOKE_PASSWORD || `Smoke-${Math.random().toString(36).slice(2, 12)}!`;
-  const usingExisting = Boolean(process.env.SMOKE_EMAIL);
-
-  let userId = null;
-
-  if (!usingExisting) {
-    const registered = await check("API register (DB write)", async () => {
-      const r = await request(`${API_BASE}/auth/register`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, password, name: "Deploy Smoke Test" }),
-      });
-      expectStatus(r, [200, 201], "POST /auth/register");
-      if (!r.json || !r.json.user_id) throw new Error(`missing user_id: ${r.text.slice(0, 120)}`);
-      userId = r.json.user_id;
-      return `user_id ${userId.slice(0, 8)}…`;
-    });
-    if (!registered) {
-      finish();
-      return;
+  if (await check("API /health", readiness)) {
+    const compatible = await check("OpenAPI and protected routes", contracts);
+    if (compatible && process.env.SMOKE_WRITES === "1") {
+      await check("Disposable workflow including partial batch persistence", disposableChecks);
     }
   }
-
-  let token = null;
-  const loggedIn = await check("API login (JWT)", async () => {
-    const r = await request(`${API_BASE}/auth/login`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
-    expectStatus(r, [200], "POST /auth/login");
-    if (!r.json || !r.json.access_token) throw new Error("missing access_token");
-    token = r.json.access_token;
-    return "access_token issued";
-  });
-
-  if (loggedIn) {
-    await check("API /auth/me", async () => {
-      const r = await request(`${API_BASE}/auth/me`, {
-        headers: { authorization: `Bearer ${token}` },
-      });
-      expectStatus(r, [200], "GET /auth/me");
-      if (!r.json || r.json.email !== email) throw new Error("email mismatch in /auth/me");
-      if (!userId && r.json.id) userId = r.json.id;
-      return `email ${email}`;
-    });
-  }
-
-  let slug = null;
-  if (userId) {
-    const shared = await check("API share create (DB write)", async () => {
-      const r = await request(`${API_BASE}/share`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          share_type: "mock_paper",
-          ref_id: "deploy-smoke",
-          owner_id: userId,
-        }),
-      });
-      expectStatus(r, [200, 201], "POST /share");
-      if (!r.json || !r.json.slug) throw new Error(`missing slug: ${r.text.slice(0, 120)}`);
-      slug = r.json.slug;
-      return `slug ${slug}`;
-    });
-
-    if (shared) {
-      await check("API share read (DB read)", async () => {
-        const r = await request(`${API_BASE}/share/${encodeURIComponent(slug)}`);
-        expectStatus(r, [200], "GET /share/<slug>");
-        if (!r.json || r.json.slug !== slug || r.json.share_type !== "mock_paper") {
-          throw new Error(`unexpected share response: ${r.text.slice(0, 160)}`);
-        }
-        return `views ${r.json.views}`;
-      });
-    }
-  } else {
-    fail("API share roundtrip", "no user_id available (login with SMOKE_EMAIL failed?)");
-  }
-
   if (SITE_BASE) {
-    await check("Site /s/ shell", async () => {
-      const r = await request(`${SITE_BASE}/s/`);
-      expectStatus(r, [200], "GET /s/");
-      if (!/share-layout|Loading shared item/.test(r.text)) {
-        throw new Error("static share shell markup not found");
-      }
-      return "static /s/ shell served";
-    });
-
-    if (slug) {
-      await check("Site /s/<slug> rewrite", async () => {
-        const r = await request(`${SITE_BASE}/s/${encodeURIComponent(slug)}`);
-        expectStatus(r, [200], "GET /s/<slug>");
-        if (!/share-layout|Loading shared item/.test(r.text)) {
-          throw new Error("rewrite did not return the static share shell");
-        }
-        return "_redirects rewrite returns the /s/ shell";
+    for (const path of ["/", "/modules/", "/s/", "/s/deployment-smoke"]) {
+      await check(`Site ${path}`, async () => {
+        const { res, text } = await request(SITE_BASE + path, { redirect: "follow" });
+        ensure(res.status === 200 && /<html/i.test(text), `Expected HTML, got HTTP ${res.status}`);
+        if (path.startsWith("/s/")) ensure(/share-layout|Loading shared item/.test(text), "Missing share shell");
       });
-    } else {
-      fail("Site /s/<slug> rewrite", "no slug available");
     }
   }
-
-  finish();
-}
-
-function finish() {
-  console.log("");
   console.log(`${passed} passed, ${failed} failed`);
   process.exitCode = failed > 0 ? 1 : 0;
 }

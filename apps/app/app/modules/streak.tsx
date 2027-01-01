@@ -116,11 +116,11 @@ export default function StreakScreen() {
   };
 
   const shareCard = async () => {
-    if (!user) return;
+    if (!token || !user) return;
     setSharing(true);
     setError(null);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "streak_card",
         ref_id: user.id,
         owner_id: user.id,

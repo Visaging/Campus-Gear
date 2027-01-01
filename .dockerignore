@@ -1,6 +1,11 @@
-# Docker build context hygiene for infra/docker/Dockerfile.api and
-# Dockerfile.worker (both use the repo root as context and COPY only Cargo
-# manifests + crates/ + services/).
+# The FastAPI and worker builds use the repository root as context.
+.venv
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/*.db*
+**/*.sqlite*
+.mcp.json
 .git
 .gitignore
 .github

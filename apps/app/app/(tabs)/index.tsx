@@ -1,4 +1,5 @@
 // apps/app/app/(tabs)/index.tsx — Module grid hub (Gear-Verse theme)
+import { useState } from "react";
 import { ScrollView, TouchableOpacity, View } from "react-native";
 import {
   CampusGearScreen,
@@ -37,7 +38,18 @@ const MODULES: {
 export default function HubScreen() {
   const router = useRouter();
   const theme = useTheme();
-  const { user, portalDisconnect } = useAuth();
+  const { user, signOut } = useAuth();
+  const [accountError, setAccountError] = useState<string | null>(null);
+
+  const handleAccount = async () => {
+    setAccountError(null);
+    if (!user) return router.push("/account");
+    try {
+      await signOut();
+    } catch {
+      setAccountError("Could not clear the saved app session. Try signing out again.");
+    }
+  };
 
   return (
     <CampusGearScreen>
@@ -63,8 +75,13 @@ export default function HubScreen() {
           Your college companion
         </CampusGearText>
 
+        {accountError && (
+          <CampusGearText size={14} style={{ color: theme.error }} accessibilityLiveRegion="polite">
+            {accountError}
+          </CampusGearText>
+        )}
         <TouchableOpacity
-          onPress={() => (user ? portalDisconnect() : router.push("/account"))}
+          onPress={handleAccount}
           activeOpacity={0.8}
           accessibilityRole="button"
           accessibilityLabel={user ? `${user.portal_user_id}, sign out` : "Connect CUIMS"}

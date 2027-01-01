@@ -1,12 +1,12 @@
 # Deployment & operations notes
 
-Companion to `infra/scripts/.env.example`. Never commit `.env` or real secrets.
+See [API settings](../../services/api-python/.env.example). Never commit `.env` or real secrets.
 
-## Phase C — card-free deployment (Render + Turso + GitHub Actions + Cloudflare Pages)
+## Phase C — Render + Turso + GitHub Actions + Cloudflare Pages
 
-Oracle Cloud is paused on card verification / Mumbai capacity, so this is the active
-deployment path. It needs no credit card and no local Docker/CLI tools — everything below
-is done from the Render, Turso, GitHub and Cloudflare dashboards.
+Push to `master` to trigger Render and CI. Site changes also trigger Pages. They run
+independently; verify each applicable deployment by commit. Do not dispatch duplicate
+builds. The Oracle Cloud alternative is paused.
 
 | Component | Service | Notes |
 |---|---|---|
@@ -21,7 +21,13 @@ Configs already in the repo: `render.yaml` (Render Blueprint), `.dockerignore`
 `apps/site/public/_redirects` (`/s/*` rewrite), `.github/workflows/worker.yml`,
 and `scripts/smoke-deploy.js`.
 
-### 1. Create the Turso database (Mumbai)
+### 1. Turso database (Mumbai)
+
+**Existing service:** retain the current URL, database token, JWT secret and portal
+key. Check the Turso restore point or take a protected export before schema changes.
+Skip provisioning and key generation below. Do not reset data during the cutover.
+
+For a new installation only:
 
 1. Sign up at turso.tech (GitHub login works; no card required).
 2. Create a database in region **`aws-ap-south-1` (Mumbai)**. In the dashboard choose
@@ -31,12 +37,11 @@ and `scripts/smoke-deploy.js`.
 4. Create a database token (`turso db tokens create campusgear`) — this is
    `TURSO_AUTH_TOKEN`.
 
-The API applies its embedded schema migrations + column backfills on startup, so the
-first API boot creates all tables. The worker also applies its idempotent migrations
-(001–005), but deploy/start the API once before the first worker run so profile/perk
-columns exist.
+FastAPI runs `services/api-python/app/db.py` at startup, using SQL files from
+`services/api/migrations` and guarded column additions. Start the API before the first
+worker run. Retain the shared migrations even though the Rust HTTP binary is retired.
 
-### 2. Generate production secrets
+### 2. Generate production secrets (new installations only)
 
 Run this twice locally and keep the two values distinct:
 
@@ -45,9 +50,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
 - First value → `JWT_SECRET` (any strong random string; API only).
-- Second value → `PORTAL_CRED_KEY` (must decode to exactly 32 bytes / 64 hex chars).
-  **The Render API and the GitHub Actions worker must have the same value**, otherwise
-  portal credential encryption/decryption fails.
+- Second value → `PORTAL_CRED_KEY` (64 hex digits or 32 raw UTF-8 bytes; API only).
+  Changing the key would make previously saved portal credentials unreadable.
 
 Never commit these values. In production (`IDK_ENV=production`) the API refuses to start
 if `JWT_SECRET` or a valid `PORTAL_CRED_KEY` is missing, if `DATABASE_URL` is unset/empty,
@@ -55,58 +59,33 @@ or if `DATABASE_URL` points at a remote libSQL server without `TURSO_AUTH_TOKEN`
 `LIBSQL_AUTH_TOKEN`). This prevents a misconfigured Render service from silently falling
 back to ephemeral local SQLite and losing data on restart.
 
-### 3. Deploy the API on Render (free)
+### 3. Render API
 
-1. Push this repository to GitHub first (next section), with the default branch matching
-   what Render should deploy (`master` locally; CI accepts `master` or `main`).
-2. In Render: **New + → Blueprint → select the repo**. `render.yaml` creates the
-   `campusgear-api` Docker web service on the free plan in Singapore (closest Render
-   region to Mumbai) with health check `/health`.
-3. Render prompts for the `sync: false` secrets — enter:
-   - `DATABASE_URL` = `libsql://<db>-<org>.turso.io`
-   - `TURSO_AUTH_TOKEN` = Turso token
-   - `JWT_SECRET` = first generated value
-   - `PORTAL_CRED_KEY` = second generated value
-4. Optional dashboard env vars after creation: `OPENROUTER_API_KEY` (free-tier AI
-   provider, preferred when set; model chain fixed in code: `particle-ai/particle-1:free`
-   → `openrouter/free`),
-   `GEMINI_API_KEY` (Gemini fallback + last-resort PYQ OCR vision; local OCR runs first),
-   `GEMINI_MODEL` (optional override; defaults to a model fallback chain:
-   `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` →
-   `gemini-flash-latest` — retired model names are skipped automatically, and the
-   upload error message now reports the real per-engine failure reasons).
-5. Deploy and wait for the Docker build (the Rust release build can take a while on the
-   first deploy). Render injects `PORT`; do not set it yourself. No persistent disk is
-   needed because data lives in Turso.
+The existing `campusgear-api` web service in Singapore builds from the repository
+root with `./infra/docker/Dockerfile.api`, as specified in `render.yaml`. Keep the
+Docker command empty. The image runs Python 3.12 and non-root Uvicorn on Render's
+injected `PORT`. Health check: `/health`. Public URL: `https://campusgear-api.onrender.com`.
 
-Manual service setup (equivalent to the Blueprint): Runtime **Docker**, plan **Free**,
-region **Singapore**, Dockerfile path `./infra/docker/Dockerfile.api`, Docker context
-repository root, health check path `/health`, and the env vars above plus `IDK_ENV=production`,
-`LOG_FORMAT=json`, `RUST_LOG=info`.
+Use `IDK_ENV=production` and the four database/key settings above. For text and
+vision configure `OPENROUTER_API_KEY` and fallback `GEMINI_API_KEY`. OpenRouter
+defaults to `particle-ai/particle-1:free` then `openrouter/free`. See the
+[API guide](../../services/api-python/README.md) for overrides and upload limits.
+Scanned PDFs and images use providers, not local OCR.
 
-The API is exposed at `https://<service>.onrender.com` (for the Blueprint,
-`https://campusgear-api.onrender.com` unless the name is taken) with automatic HTTPS.
-Free instances sleep after 15 minutes of inactivity; the first request afterwards can
-take ~30–60 s to cold-start. Startup logs should include `database ready (schema ensured)`
-with `kind = remote` and the redacted Turso host — never the token.
+For local Compose, supply `infra/.env` with development settings and make
+`infra/data` writable by `LOCAL_UID:LOCAL_GID` (defaults to `1000:1000`). The
+worker is an explicit one-shot service under the `jobs` profile.
 
-### 4. Configure GitHub Actions (worker)
+### 4. GitHub Actions worker
 
-1. Create a private GitHub repo and push the repo (`master` or `main`).
-2. **Settings → Secrets and variables → Actions → Secrets**: add
-   `DATABASE_URL`, `TURSO_AUTH_TOKEN`, `PORTAL_CRED_KEY` (same values as Render).
-   Optional: `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (or
-   `SUPABASE_SERVICE_ROLE_KEY`).
-3. **Variables** (optional): `GEMINI_MODEL`, `OCRS_MODEL_DIR`, `PLACEMENT_RSS_URL`,
-   `INTERNSHALA_LISTINGS_URL`, `LINKEDIN_JOBS_URL`, `SUPABASE_BUCKET`.
-4. Trigger **Actions → Worker → Run workflow** once to verify the worker connects to Turso.
-   The workflow now fails fast if `DATABASE_URL`, the remote auth token, or
-   `PORTAL_CRED_KEY` is missing instead of silently creating an empty local SQLite file.
+Set `DATABASE_URL` and `TURSO_AUTH_TOKEN` in Actions secrets for the same Turso
+database as the API. See the table below for optional settings. Scheduled jobs
+are independent of the web service. CUIMS requires interactive CAPTCHA verification;
+`portal-sync` is a compatibility command only, never scheduled. No portal key is needed.
 
-Schedules are unchanged: portal-sync 01:00 UTC, scrapers 02:00/14:00, OCR 02:30,
-reminders every 6 h, PDFs 03:00 UTC. GitHub Actions output is ephemeral — configure
-Supabase Storage (`SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_BUCKET`) if generated
-PDFs must persist beyond a run.
+UTC: scrape at 02:00 and 14:00, OCR at 02:30, PDFs at 03:00 and reminders every six
+hours. Reminders look ahead 375 minutes; `reminder_log` deduplicates overlaps.
+Generated files on Actions runners are ephemeral unless uploaded to storage.
 
 ### 5. Deploy the site on Cloudflare Pages
 
@@ -115,27 +94,15 @@ The site is a true static export (`output: "export"`, `trailingSlash: true`,
 `_redirects` to the static `/s/` shell, which reads the slug from the browser URL and
 fetches `GET /share/<slug>` from the API.
 
-1. Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git** and
-   select the repo.
-2. Framework preset: **None** (or Next.js static — build settings below override it).
-3. Root directory: leave empty (repository root).
-4. Build command:
-   ```bash
-   npm install -g pnpm@12.31.0 && pnpm install --frozen-lockfile && pnpm --filter @campusgear/site build
-   ```
-   (The repo uses pnpm 12.31.0; installing it explicitly avoids depending on the build
-   image's bundled pnpm version.)
-5. Build output directory: `apps/site/out`.
-6. Environment variables (production, **build-time**):
-   - `NEXT_PUBLIC_API_BASE` = `https://<service>.onrender.com` (the actual Render URL)
-   - `NODE_VERSION` = `24` (Node 20+ is required; local development uses Node 24)
-   Changing `NEXT_PUBLIC_API_BASE` requires a new deployment because Next.js inlines
-   `NEXT_PUBLIC_*` at build time.
-7. Deploy. The output includes `out/_redirects` (from `apps/site/public/_redirects`):
-   ```
-   /s/* /s/index.html 200
-   ```
-   Site URL: `https://<project>.pages.dev` (custom domain optional).
+`.github/workflows/deploy-site.yml` uses `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` from Actions secrets to upload `apps/site/out` to the
+existing Direct Upload project `campus-gear`. No Cloudflare Git integration is needed.
+The workflow builds with Node 24, pnpm 12.31.0 and build-time
+`NEXT_PUBLIC_API_BASE=https://campusgear-api.onrender.com`. Changing the URL needs a rebuild.
+The path filter covers site files, root dependency configuration and the workflow
+itself. API-only changes do not trigger a site release. The URL is
+`https://campus-gear.pages.dev`. Preserve `/s/* /s/ 200` in `out/_redirects`;
+targeting `/s/index.html` instead can redirect away from the slug.
 
 `next start` is no longer supported after static export. For a local production preview
 use any static server over `apps/site/out` (for example `npx serve apps/site/out`);
@@ -155,75 +122,65 @@ falls back to localhost (or `10.0.2.2` on Android) and local site links.
 
 ### 7. Verify the deployment
 
-```bash
-curl https://<service>.onrender.com/health
-# {"status":"ok"}  (first request may wait for a Render cold start)
+1. Match the pushed SHA to the CI run (`fastapi`, `rust`, `typescript`), the Pages
+   deployment when triggered, and Render's live deployment. Check Uvicorn startup
+   completed. CI uses the production image with an isolated SQLite database, not Turso.
+2. Run the read-only check below from the repository root on the release commit.
+   It checks `/health` for `campusgear-api`, `runtime: fastapi`, environment and
+   commit, checks OpenAPI routes and anonymous 401s, and verifies the site and share shell.
 
-node scripts/smoke-deploy.js https://<service>.onrender.com https://<project>.pages.dev
-# or: pnpm smoke:deploy -- https://<service>.onrender.com https://<project>.pages.dev
+```bash
+SMOKE_ENV=production SMOKE_COMMIT="$(git rev-parse HEAD)" SMOKE_WRITES=0 \
+  node scripts/smoke-deploy.js https://campusgear-api.onrender.com https://campus-gear.pages.dev
 ```
 
-`scripts/smoke-deploy.js` checks `/health`, registers a throwaway
-`smoke-<timestamp>@example.com` user (or logs in with `SMOKE_EMAIL` / `SMOKE_PASSWORD`),
-logs in, calls `/auth/me`, creates a `mock_paper` share and reads it back (proving Turso
-write + read), then checks the site's `/s/` shell and `/s/<slug>` rewrite. It never
-prints tokens or passwords.
+3. Only on a **disposable database**, `SMOKE_WRITES=1` tests registration, login,
+   portal status, manual PYQ storage, authenticated publication, public content
+   and partial batch persistence. Records persist even after the link expires.
+4. Check a permitted test share in a browser and verify synthetic text and image
+   requests separately. A successful static shell does not prove a share rendered,
+   and offline CI tests cannot establish live provider availability.
 
-Also verify manually:
-- Render logs show `database ready` / `kind = remote` and no config errors.
-- Cloudflare build log shows all static pages generated and `out/_redirects` present.
-- Open `https://<project>.pages.dev/s/<slug>` in a browser — the share card renders from
-  the live API.
-- Run the Worker workflow manually and confirm it completes against Turso.
+### Rollback and troubleshooting
 
-### Phase C notes / troubleshooting
-
-- **Render cold start:** free services sleep after 15 min; the smoke script allows up to
-  90 s per request (`SMOKE_TIMEOUT_MS` to change). Warm the API with `/health` before a demo.
-- **Build duration:** the Rust release image compiles the full API; if Render's free build
-  times out, retry, or build/deploy from a machine with Docker using
-  `infra/docker/Dockerfile.api`.
-- **Portal sync decryption errors:** `PORTAL_CRED_KEY` differs between Render and GitHub
-  Actions. Re-set both to the same 64-hex value and redeploy/re-run.
-- **Turso auth errors:** confirm `DATABASE_URL` uses `libsql://` and `TURSO_AUTH_TOKEN`
-  is a token for that database. API logs redact credentials in the URL.
+- **Failed release:** retain the prior healthy Render deployment. If necessary,
+  restore that revision and the matching Pages release, or revert the coordinated
+  release in Git and verify automatic builds. The pre-cutover Rust revision is
+  `8ba4bca`. Review compatibility with any newer records first. Do not drop tables,
+  restore stale backups over live writes or rotate keys as part of app rollback.
+- **Render cold start:** the smoke script allows 90 s per request (`SMOKE_TIMEOUT_MS`).
+- **Startup failure:** confirm the Docker context includes both service directories,
+  the existing portal key still resolves to 32 bytes, and the Turso URL and token
+  belong to the same database. Do not print secrets in diagnostics.
 - **Share links 404 on the site:** confirm `_redirects` is in the deployed output and
   that `NEXT_PUBLIC_API_BASE` was set at build time.
-- **Rate limiting:** Render terminates TLS and sets `X-Forwarded-For`, which the API
-  prefers over the peer socket address. Do not expose the API port directly.
+- **Rate limiting:** the API uses the client address supplied by Uvicorn, not raw
+  forwarding headers. If users share a proxy's rate limit, verify the ingress addresses
+  before configuring Uvicorn's `FORWARDED_ALLOW_IPS`. Never trust arbitrary peers.
 - **Local backups vs Turso:** `scripts/backup.js` snapshots the local `data/app.db` only.
   For the Phase C database use Turso's dashboard/CLI export or dump facilities.
 
-## GitHub Secrets (CI / scheduled worker)
+## Secret ownership
 
-`.github/workflows/worker.yml` runs the Phase D worker commands on a schedule and can be
-triggered manually (Actions → Worker → Run workflow). It reads these repository secrets
-(Settings → Secrets and variables → Actions):
+Configure API secrets on Render and scheduled worker secrets in GitHub Actions.
+CI uses synthetic secrets. Do not put API credentials in frontend builds.
 
 | Secret | Used by | Notes |
 |---|---|---|
 | `DATABASE_URL` | API + worker | Required. `libsql://<db>-<org>.turso.io` for Phase C (or `file:./data/app.db` locally) |
 | `TURSO_AUTH_TOKEN` | API + worker | Required for remote libSQL (Turso token) |
-| `LIBSQL_AUTH_TOKEN` | worker | Alternative token name accepted by the worker |
-| `JWT_SECRET` | API (Render env only) | Required in production; generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
-| `PORTAL_CRED_KEY` | API + worker | Required; 64 hex chars or raw 32-char key; must match between Render and GitHub Actions |
-| `OPENROUTER_API_KEY` | API | Optional; free-tier AI provider for all AI module endpoints — preferred over Gemini when both are set |
-| `GEMINI_API_KEY` | API + worker (AI fallback / OCR fallback) | Optional; local OCR (PaddleOCR via RapidOCR → Tesseract → ocrs) or heuristics are used when unset |
+| `LIBSQL_AUTH_TOKEN` | API + worker | Alternative token name |
+| `JWT_SECRET` | API | Required in production; preserve the existing signing secret |
+| `PORTAL_CRED_KEY` | API | Required in production; 64 hex digits or 32 raw UTF-8 bytes |
+| `OPENROUTER_API_KEY` | API | Primary text and vision provider |
+| `GEMINI_API_KEY` | API + worker | Fallback for API inference and worker OCR |
 | `SUPABASE_URL` | worker (PDF upload), backup | Optional; Supabase project URL |
 | `SUPABASE_SERVICE_KEY` | worker (PDF upload), backup | Optional; service-role key (or `SUPABASE_SERVICE_ROLE_KEY`) |
 | `SUPABASE_SERVICE_ROLE_KEY` | worker (PDF upload), backup | Alternative name accepted by the worker/backup script |
 
 Optional repository **variables** (`vars.*`): `GEMINI_MODEL`, `OCRS_MODEL_DIR`,
 `PLACEMENT_RSS_URL`, `INTERNSHALA_LISTINGS_URL`, `LINKEDIN_JOBS_URL`, `SUPABASE_BUCKET`.
-The worker workflow installs the PaddleOCR runtime (`rapidocr-onnxruntime`) for
-`ocr-pipeline` / `all` runs, so the local OCR chain is PaddleOCR PP-OCR models →
-`ocrs` → Gemini vision. In the API Docker image the chain additionally includes the
-`tesseract` CLI between RapidOCR and `ocrs` (PaddleOCR runs from the `/opt/ocr`
-Python venv via `infra/ocr/rapidocr_cli.py`; override with `OCR_PYTHON` / `OCR_SCRIPT`).
-
-The API is deployed as the Render web service above (not by a workflow) with the same
-`DATABASE_URL`, `TURSO_AUTH_TOKEN`, `JWT_SECRET`, and `PORTAL_CRED_KEY` values set as
-environment variables. The Oracle VM path below remains a paused alternative.
+Only the worker workflow installs `rapidocr-onnxruntime` for `ocr-pipeline` / `all` runs.
 
 ## HTTPS
 

@@ -2,11 +2,10 @@ email-validator==2.4.0
 fastapi==0.115.0
 uvicorn==0.32.1
 pydantic==2.9.2
-python-multipart==0.0.9
 libsql-client==0.3.1
-python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
-python-dateutil==2.9.0.post0
-requests==2.32.3
+python-jose[cryptography]==3.5.0
+bcrypt==5.1.0
+cryptography==51.0.1
+requests==2.32.5
 python-dotenv==1.0.1
 pypdf==6.19.0

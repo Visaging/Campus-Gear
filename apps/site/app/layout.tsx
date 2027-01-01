@@ -7,8 +7,15 @@ export const metadata: Metadata = {
     "Your CUIMS portal, past papers, streak, resume, and everything else for college in one backpack.",
 };
 
-// Runs before first paint so the stored or system theme is on <html> with no flash.
-const themeBootstrap = `(function(){try{var s=localStorage.getItem("campusgear_theme");var d=s==="dark"?true:s==="light"?false:window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.add(d?"dark":"light");}catch(e){document.documentElement.classList.add("dark");}})();`;
+// Remove the legacy password even on signed-out visits, before applying the theme.
+const themeBootstrap = `(function(){
+  try { localStorage.removeItem("campusgear_portal_password"); } catch(e) {}
+  try {
+    var s=localStorage.getItem("campusgear_theme");
+    var d=s==="dark"?true:s==="light"?false:window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.classList.add(d?"dark":"light");
+  } catch(e) { document.documentElement.classList.add("dark"); }
+})();`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

@@ -1,10 +1,10 @@
 //! Worker entry point for Project Idk.
 //!
-//! Subcommands:
-//!   portal-sync, scrape-opportunities, ocr-pipeline, send-reminders, generate-pdfs
+//! Scheduled jobs: scrape-opportunities, ocr-pipeline, send-reminders, generate-pdfs.
+//! `portal-sync` remains a no-op for older callers.
 //!
-//! The worker connects to the same libSQL database as the API (local file in
-//! dev, Turso remote in production) and runs on a schedule via GitHub Actions
+//! Scheduled jobs connect to the same libSQL database as the API (local file in
+//! dev, Turso remote in production) and run via GitHub Actions
 //! (`.github/workflows/worker.yml`).
 //!
 //! Logging defaults to structured JSON (`tracing-subscriber`). Set
@@ -32,9 +32,9 @@ struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Commands {
-    /// D1 — Sync college portal data (CUIMS best-effort, encrypted credentials)
+    /// D1 — Skipped: CUIMS requires interactive CAPTCHA in the app
     PortalSync {
-        /// Only sync this user (default: all portal accounts)
+        /// Accepted for compatibility; no accounts are accessed
         #[arg(long)]
         user_id: Option<String>,
     },
@@ -92,15 +92,20 @@ fn init_tracing() {
 async fn main() -> Result<(), BoxError> {
     init_tracing();
 
-    let args = Args::parse();
-    let db = db::connect().await?;
-
-    match args.command {
-        Commands::PortalSync { user_id } => portal::run(&db, user_id.as_deref()).await?,
-        Commands::ScrapeOpportunities { source } => scrapers::run(&db, &source).await?,
-        Commands::OcrPipeline { status, limit } => ocr::run(&db, &status, limit).await?,
-        Commands::SendReminders { within_minutes } => reminders::run(&db, within_minutes).await?,
-        Commands::GeneratePdfs { kind, limit } => pdf::run(&db, &kind, limit).await?,
+    match Args::parse().command {
+        Commands::PortalSync { .. } => portal::run(),
+        Commands::ScrapeOpportunities { source } => {
+            scrapers::run(&db::connect().await?, &source).await?
+        }
+        Commands::OcrPipeline { status, limit } => {
+            ocr::run(&db::connect().await?, &status, limit).await?
+        }
+        Commands::SendReminders { within_minutes } => {
+            reminders::run(&db::connect().await?, within_minutes).await?
+        }
+        Commands::GeneratePdfs { kind, limit } => {
+            pdf::run(&db::connect().await?, &kind, limit).await?
+        }
     }
 
     tracing::info!("worker command completed");

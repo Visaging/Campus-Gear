@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   api:
     build:
@@ -9,16 +7,21 @@ services:
       - "8080:8080"
     env_file:
       - .env
+    environment:
+      PORT: "8080"
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     volumes:
       - ./data:/app/data
     restart: unless-stopped
 
   worker:
+    profiles: [jobs]
     build:
       context: ..
       dockerfile: infra/docker/Dockerfile.worker
     env_file:
       - .env
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     volumes:
       - ./data:/app/data
-    restart: unless-stopped
+    restart: "no"

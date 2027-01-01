@@ -188,11 +188,11 @@ export default function GapMapScreen() {
   };
 
   const shareReport = async () => {
-    if (!report || !user) return;
+    if (!token || !report || !user) return;
     setSharing(true);
     setError(null);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "gap_report",
         ref_id: report.report_id,
         owner_id: user.id,

@@ -128,11 +128,11 @@ export default function VivaBotScreen() {
   };
 
   const shareViva = async () => {
-    if (!user || !grade) return;
+    if (!token || !user || !grade) return;
     setError(null);
     setSharing(true);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "viva_card",
         ref_id: grade.session_id,
         owner_id: user.id,

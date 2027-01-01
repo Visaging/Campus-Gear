@@ -38,8 +38,9 @@ export default function PrivacyPage() {
                 content you create.
               </li>
               <li>
-                <strong>Session token</strong> — a sign-in token kept in your browser so you stay
-                logged in.
+                <strong>Session token</strong> — Campus Gear keeps your sign-in token in this tab
+                unless you choose to stay signed in across browser visits. That choice is separate
+                from saving your CUIMS credentials.
               </li>
             </ul>
           </section>
@@ -47,10 +48,10 @@ export default function PrivacyPage() {
           <section className="legal-section" aria-labelledby="privacy-creds">
             <h2 id="privacy-creds">Your portal password</h2>
             <p>
-              Your CUIMS password is encrypted on our server with ChaCha20-Poly1305 before it is
-              stored. It is never sent back to your browser and never shown on screen. It is also
-              never sent to any AI model — AI features only receive the study text you choose to
-              give them. CAPTCHAs are always solved by you, by hand.
+              Campus Gear does not save your CUIMS password in browser storage or send it to AI
+              models. You enter the CAPTCHA yourself. We keep encrypted CUIMS credentials on the
+              server for future syncs only if you opt in. Otherwise, the server holds them
+              temporarily for one attempt or five minutes, whichever comes first.
             </p>
           </section>
 
@@ -85,7 +86,7 @@ export default function PrivacyPage() {
           <section className="legal-section" aria-labelledby="privacy-choices">
             <h2 id="privacy-choices">Your choices</h2>
             <ul>
-              <li>Disconnect your portal at any time to remove the stored CUIMS connection.</li>
+              <li>Disconnect your portal at any time to remove saved CUIMS credentials from the server.</li>
               <li>
                 You can ask to see, correct or delete your data under India&apos;s Digital Personal
                 Data Protection Act, 2023.

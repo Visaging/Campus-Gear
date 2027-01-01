@@ -188,6 +188,15 @@ export default function PyqOracleScreen() {
     setPaperBase64("");
   };
 
+  const validateYear = (): number | null => {
+    const text = year.trim();
+    if (!text) return 0;
+    const value = Number(text);
+    if (/^\d+$/.test(text) && (value === 0 || (value >= 1950 && value <= 2100))) return value;
+    setError("Enter a year from 1950 to 2100, enter 0 or leave it blank.");
+    return null;
+  };
+
   const submitUpload = async () => {
     if (!token) return;
     setError(null);
@@ -197,11 +206,8 @@ export default function PyqOracleScreen() {
       setError("Enter the course name.");
       return;
     }
-    const yearNumber = parseInt(year.trim(), 10);
-    if (!Number.isFinite(yearNumber) || yearNumber < 1990 || yearNumber > 2100) {
-      setError("Enter a valid exam year — e.g. 2024.");
-      return;
-    }
+    const yearNumber = validateYear();
+    if (yearNumber === null) return;
     const filled = drafts.filter((d) => d.text.trim().length > 0);
     if (filled.length === 0) {
       setError("Add at least one question.");
@@ -256,6 +262,8 @@ export default function PyqOracleScreen() {
       setError("Enter the course name before uploading a paper file.");
       return;
     }
+    const yearNumber = validateYear();
+    if (yearNumber === null) return;
     const base64 = stripBase64Prefix(dataBase64);
     if (!base64) {
       setError("Couldn't extract questions from that file.");
@@ -263,12 +271,11 @@ export default function PyqOracleScreen() {
     }
     setUploadingFile(true);
     try {
-      const yearNumber = parseInt(year.trim(), 10);
       const res = await uploadPyqFile(token, {
         course_name: name,
         course_code: courseCode.trim() || undefined,
         title: fileName,
-        year: Number.isFinite(yearNumber) && yearNumber >= 1990 && yearNumber <= 2100 ? yearNumber : undefined,
+        year: yearNumber,
         exam_type: examType.trim() || "final",
         file_name: fileName,
         content_type: contentType || undefined,
@@ -468,6 +475,7 @@ export default function PyqOracleScreen() {
     if (!token) return;
     setDetailLoading(true);
     setError(null);
+    setShareSlug(null);
     try {
       const res = await getPyqTopics(token, courseId);
       setDetail({
@@ -491,14 +499,15 @@ export default function PyqOracleScreen() {
     }
   };
 
+  const paperId = detail?.papers[0]?.id?.trim();
   const shareDetail = async () => {
-    if (!detail || !user) return;
+    if (!token || !paperId || !user) return;
     setSharing(true);
     setError(null);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "mock_paper",
-        ref_id: detail.papers[0]?.id ?? detail.course.id,
+        ref_id: paperId,
         owner_id: user.id,
       });
       setShareSlug(res.slug);
@@ -632,19 +641,21 @@ export default function PyqOracleScreen() {
             )}
           </CampusGearCard>
 
-          <CampusGearButton
-            title={sharing ? "Creating link…" : "Share mock paper"}
-            onPress={shareDetail}
-            disabled={sharing}
-          />
-          {shareSlug && (
+          {paperId ? (
+            <CampusGearButton
+              title={sharing ? "Creating link…" : "Share mock paper"}
+              onPress={shareDetail}
+              disabled={sharing}
+            />
+          ) : null}
+          {paperId && shareSlug ? (
             <CampusGearCard style={{ marginTop: 12 }}>
               <CampusGearText size={14} color="muted" style={{ marginBottom: 4 }}>
                 Share link ready:
               </CampusGearText>
               <CampusGearText size={14} weight="600">{shareUrl(shareSlug)}</CampusGearText>
             </CampusGearCard>
-          )}
+          ) : null}
         </ScrollView>
       </CampusGearScreen>
     );

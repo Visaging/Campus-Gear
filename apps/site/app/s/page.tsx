@@ -10,7 +10,7 @@ type ShareState =
   | { status: "loading" }
   | { status: "ready"; share: ShareResponse }
   | { status: "missing" }
-  | { status: "error"; message: string };
+  | { status: "error" };
 
 /**
  * Resolve the share slug from the browser URL.
@@ -53,8 +53,8 @@ export default function SharePage() {
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setState(message.includes("404") ? { status: "missing" } : { status: "error", message });
+        const missing = error instanceof Error && error.message === "Share API 404";
+        setState(missing ? { status: "missing" } : { status: "error" });
       });
 
     return () => {
@@ -86,7 +86,7 @@ export default function SharePage() {
     return (
       <div className="not-found">
         <h1>Could not load share</h1>
-        <p>{state.message}</p>
+        <p>Check your connection and try again.</p>
         <Link href="/" className="btn-primary">
           Back to Campus Gear
         </Link>

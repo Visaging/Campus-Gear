@@ -102,11 +102,11 @@ export default function ToastTechScreen() {
   };
 
   const shareToast = async () => {
-    if (!user || !result) return;
+    if (!token || !user || !result) return;
     setError(null);
     setSharing(true);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "toast_card",
         ref_id: result.session_id,
         owner_id: user.id,

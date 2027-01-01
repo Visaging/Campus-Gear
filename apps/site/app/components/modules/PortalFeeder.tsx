@@ -9,19 +9,34 @@ import {
   portalStatus,
   portalAttemptSync,
   portalDisconnect,
+  portalSyncSucceeded,
   type PortalSnapshotResponse,
   type PortalStatus,
 } from "@/lib/api";
+import { PortalSnapshotList } from "../PortalRecords";
 import { EmptyBlock, ErrorNote, Loading, Panel, ShareBlock, SuccessNote, formatWhen, messageFrom, type ModuleViewProps } from "./_ui";
+
+export function SyncFeedback({ result }: { result: PortalStatus }) {
+  if (result.sync_status === "captcha_required") {
+    return (
+      <p className="mod-panel-sub mod-live" role="status">
+        CUIMS requires a CAPTCHA. <Link href="/portal">Enter the code yourself or reconnect CUIMS</Link> to continue.
+      </p>
+    );
+  }
+  return portalSyncSucceeded(result)
+    ? <SuccessNote message={result.message || "Sync complete."} />
+    : <ErrorNote message={result.message || "CUIMS did not confirm the sync. Try again."} />;
+}
 
 export default function PortalFeeder({ token, user }: ModuleViewProps) {
   const [snapshot, setSnapshot] = useState<PortalSnapshotResponse | null>(null);
   const [status, setStatus] = useState<PortalStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [action, setAction] = useState<"sync" | "clear" | null>(null);
+  const [syncResult, setSyncResult] = useState<PortalStatus | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,32 +56,27 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
     void load();
   }, [load]);
 
-  const handleSync = useCallback(async () => {
-    setSyncing(true);
-    setSyncNotice(null);
+  async function handleAction(next: "sync" | "clear") {
+    if (action) return;
+    setAction(next);
+    setSyncResult(null);
+    setActionError(null);
     try {
-      const res = await portalAttemptSync(token);
-      setSyncNotice(res.message || "Sync complete.");
-      void load();
+      if (next === "sync") {
+        const result = await portalAttemptSync(token);
+        setSyncResult(result);
+        // A manual challenge is actionable immediately; don't replace it with a loading screen.
+        if (!portalSyncSucceeded(result)) return;
+      } else {
+        await portalDisconnect(token);
+      }
+      await load();
     } catch (err) {
-      setError(messageFrom(err, "Sync failed. Try again."));
+      setActionError(messageFrom(err, next === "sync" ? "Sync failed. Try again." : "Could not clear credentials. Try again."));
     } finally {
-      setSyncing(false);
+      setAction(null);
     }
-  }, [load, token]);
-
-  const handleRefreshCredentials = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await portalDisconnect(token);
-      setRefreshing(false);
-      setSyncNotice("Credentials cleared — reconnect your portal to store fresh ones.");
-      void load();
-    } catch (err) {
-      setRefreshing(false);
-      setError(messageFrom(err, "Couldn't refresh credentials. Try again."));
-    }
-  }, [load, token]);
+  }
 
   if (loading) return <Loading label="Loading your portal data…" />;
 
@@ -85,13 +95,11 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
 
   const account = snapshot?.account ?? null;
   const snapshots = snapshot?.snapshots ?? [];
+  const syncStatus = syncResult?.sync_status || account?.sync_status || status?.sync_status;
 
   return (
     <div className="mod-stack">
-      <Panel
-        title="Your connected portal"
-        subtitle={status?.message || (status?.automated === false ? "Automated sync isn't available — records are entered manually." : undefined)}
-      >
+      <Panel title="Your portal" subtitle="Complete the CUIMS CAPTCHA yourself to sync attendance and marks.">
         <dl className="account-grid">
           <div className="account-row">
             <dt>Portal name</dt>
@@ -103,7 +111,7 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
           </div>
           <div className="account-row">
             <dt>Sync status</dt>
-            <dd>{account?.sync_status || status?.sync_status || "—"}</dd>
+            <dd>{syncStatus === "captcha_required" ? "CAPTCHA required" : syncStatus || "—"}</dd>
           </div>
           <div className="account-row">
             <dt>Last synced at</dt>
@@ -125,31 +133,21 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
           ) : null}
         </dl>
         <p className="mod-panel-sub" style={{ marginTop: "0.5rem" }}>
-          Auto-sync runs on demand via the Portal Feeder. Use the manual CAPTCHA helper whenever CUIMS prompts for verification.
+          Saving CUIMS credentials is optional. If you clear them, reconnect before your next sync.
         </p>
         <div className="mod-actions" style={{ gap: "0.5rem" }}>
-          <button
-            type="button"
-            className="btn-outline"
-            onClick={() => void handleSync()}
-            disabled={syncing}
-          >
-            {syncing ? ( <> <span className="spinner" aria-hidden="true" /> Syncing… </> ) : "Sync now"}
+          <button type="button" className="btn-outline" onClick={() => void handleAction("sync")} disabled={!!action}>
+            {action === "sync" ? <><span className="spinner" aria-hidden="true" /> Syncing…</> : "Sync now"}
           </button>
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => void handleRefreshCredentials()}
-            disabled={refreshing}
-            title="Clears the stored CUIMS credentials so you can reconnect with fresh ones"
-          >
-            {refreshing ? "Refreshing…" : "Refresh credentials"}
+          <button type="button" className="btn-ghost" onClick={() => void handleAction("clear")} disabled={!!action}>
+            {action === "clear" ? "Clearing…" : "Clear CUIMS credentials"}
           </button>
-          <Link href="/portal" className="btn-primary">
-            Open Portal Feeder
-          </Link>
+          {syncResult?.sync_status !== "captcha_required" && (
+            <Link href="/portal" className="btn-primary">Verify or reconnect CUIMS</Link>
+          )}
         </div>
-        <SuccessNote message={syncNotice} />
+        {syncResult && <SyncFeedback result={syncResult} />}
+        <ErrorNote message={actionError} />
         {snapshot?.credential_health && snapshot.credential_health !== "healthy" ? (
           <div className="mod-actions" style={{ marginTop: "0.75rem" }}>
             <span className="artifact-pill">⚠ Credential health: {snapshot.credential_health}</span>
@@ -160,26 +158,10 @@ export default function PortalFeeder({ token, user }: ModuleViewProps) {
       <Panel title="Imported records" subtitle={`${snapshots.length} snapshot${snapshots.length === 1 ? "" : "s"} stored from your portal`}>
         {snapshots.length === 0 ? (
           <EmptyBlock icon="📡" title="No portal records yet">
-            <p>Open the Portal Feeder and sync or import records from your CUIMS account.</p>
+            <p>Verify your CUIMS account to sync attendance and marks.</p>
           </EmptyBlock>
         ) : (
-          <ul className="mod-list">
-            {snapshots.map((item) => (
-              <li key={item.id} className="card panel-print mod-item">
-                <div className="mod-item-head">
-                  <h3 className="mod-item-title">{item.type}</h3>
-                  <span className="badge">{formatWhen(item.created_at)}</span>
-                </div>
-                {item.field_a || item.field_b ? (
-                  <p className="mod-item-text">
-                    {item.field_a}
-                    {item.field_b ? ` → ${item.field_b}` : ""}
-                  </p>
-                ) : null}
-                {item.note ? <p className="mod-panel-sub">{item.note}</p> : null}
-              </li>
-            ))}
-          </ul>
+          <PortalSnapshotList snapshots={snapshots} />
         )}
       </Panel>
 

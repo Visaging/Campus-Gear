@@ -306,11 +306,11 @@ export default function FirstResumeScreen() {
   };
 
   const shareResume = async () => {
-    if (!user || !resume) return;
+    if (!token || !user || !resume) return;
     setError(null);
     setSharing(true);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "resume",
         ref_id: resume.id,
         owner_id: user.id,

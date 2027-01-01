@@ -101,11 +101,11 @@ export default function OpportunityRadarScreen() {
   };
 
   const shareList = async () => {
-    if (!user) return;
+    if (!token || !user) return;
     setError(null);
     setSharing(true);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "opp_list",
         ref_id: user.id,
         owner_id: user.id,

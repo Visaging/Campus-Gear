@@ -128,11 +128,11 @@ export default function CampusGuessrScreen() {
     submitCoords(building.lat, building.lng, building.name, building.id);
 
   const shareChallenge = async () => {
-    if (!user) return;
+    if (!token || !user) return;
     setError(null);
     setSharing(true);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "guessr_challenge",
         ref_id: user.id,
         owner_id: user.id,

@@ -117,12 +117,12 @@ export default function BuildSprintScreen() {
   };
 
   const shareSprint = async (sprintId: string) => {
-    if (!user) return;
+    if (!token || !user) return;
     setError(null);
     setSharingId(sprintId);
     setShareForId(sprintId);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "sprint_card",
         ref_id: sprintId,
         owner_id: user.id,

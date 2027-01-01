@@ -1,40 +1,42 @@
 """Authentication handlers (register, login, me)."""
 
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from uuid import uuid4
 
-from jose import jwt
-from passlib.context import CryptContext
-from fastapi import HTTPException, status, Header
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, EmailStr, Field, validator
+import bcrypt
+from email_validator import EmailNotValidError, validate_email
+from fastapi import APIRouter, Depends, Header, HTTPException
+from jose import JWTError, jwt
+from pydantic import BaseModel, Field
 
-from .config import jwt_secret, portal_cred_key
+from .config import jwt_secret
 from .db import execute, fetch_one
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-security = HTTPBearer(auto_error=False)
-
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
+router = APIRouter(prefix='/auth')
+ALGORITHM = 'HS256'
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7
 
 
-# ── Request / response models ─────────────────────────────────────
+class LoginRequest(BaseModel, strict=True, hide_input_in_errors=True):
+    email: str
+    password: str = Field(repr=False)
 
-class RegisterRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(..., min_length=6)
-    name: str = Field(..., min_length=1, max_length=100)
+    def credentials(self) -> tuple[str, bytes]:
+        email = self.email.strip()
+        password = self.password.encode()
+        if not 1 <= len(email) <= 254 or not 1 <= len(password) <= 72:
+            raise HTTPException(400, 'Invalid email or password length')
+        return email, password
+
+
+class RegisterRequest(LoginRequest):
+    name: str
 
 
 class RegisterResponse(BaseModel):
     user_id: str
-
-
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
 
 
 class LoginResponse(BaseModel):
@@ -60,96 +62,69 @@ def create_access_token(user_id: str) -> str:
     return jwt.encode(payload, jwt_secret(), algorithm=ALGORITHM)
 
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
-
-
-def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
-
-
-async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = None,
-) -> Optional[dict]:
-    """Extract and validate the current user from the Authorization header."""
-    if not credentials:
-        return None
+def user_id_from_headers(authorization: str | None = None) -> str:
+    invalid = HTTPException(401, 'missing or invalid Authorization token')
+    if not authorization or not authorization.startswith('Bearer '):
+        raise invalid
     try:
-        payload = jwt.decode(
-            credentials.credentials, jwt_secret(), algorithms=[ALGORITHM]
-        )
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            return None
-    except jwt.ExpiredSignatureError:
-        return None
-    except jwt.InvalidTokenError:
-        return None
-
-    row = fetch_one(
-        "SELECT id, email, name, portal_user_id, full_name, avatar_url FROM users WHERE id = ?",
-        [user_id],
-    )
-    if not row:
-        return None
-    return dict(row)
+        payload = jwt.decode(authorization[7:], jwt_secret(), algorithms=[ALGORITHM],
+                             options={'require_exp': True, 'require_sub': True})
+    except (JWTError, TypeError, ValueError):
+        raise invalid from None
+    if not isinstance(payload['sub'], str) or not payload['sub'].strip():
+        raise invalid
+    return payload['sub']
 
 
-def require_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = None,
-) -> dict:
-    """Dependency that requires a valid authenticated user."""
-    import asyncio
+def current_user(authorization: str | None = Header(None)) -> str:
+    return user_id_from_headers(authorization)
 
-    # FastAPI will call this as a dependency; we handle sync internally
-    user = None
-    if credentials:
+
+@router.post('/register')
+def register(body: RegisterRequest) -> RegisterResponse:
+    email, password = body.credentials()
+    name = body.name.strip()
+    if not 1 <= len(name) <= 100 or len(body.password) < 6:
+        raise HTTPException(400, 'Invalid name or password length')
+    try:
+        validate_email(email, check_deliverability=False)
+    except EmailNotValidError:
+        raise HTTPException(400, 'invalid email') from None
+    uid = str(uuid4())
+    hashed = bcrypt.hashpw(password, bcrypt.gensalt()).decode('ascii')
+    result = execute('''INSERT INTO users(id,email,password_hash,name) VALUES (?,?,?,?)
+                        ON CONFLICT(email) DO NOTHING''', [uid, email, hashed, name])
+    if result.rows_affected == 0:
+        raise HTTPException(409, 'an account with this email already exists')
+    return RegisterResponse(user_id=uid)
+
+
+@router.post('/login')
+def login(body: LoginRequest) -> LoginResponse:
+    email, password = body.credentials()
+    user = fetch_one('SELECT id,password_hash FROM users WHERE email=?', [email])
+    if user:
         try:
-            payload = jwt.decode(
-                credentials.credentials, jwt_secret(), algorithms=[ALGORITHM]
-            )
-            user_id: str = payload.get("sub")
-            if user_id:
-                row = fetch_one(
-                    "SELECT id, email, name, portal_user_id, full_name, avatar_url FROM users WHERE id = ?",
-                    [user_id],
-                )
-                if row:
-                    user = dict(row)
-        except Exception:
-            user = None
+            valid = bcrypt.checkpw(password, user['password_hash'].encode('ascii'))
+        except ValueError:
+            valid = False
+        if valid:
+            return LoginResponse(access_token=create_access_token(user['id']),
+                                 refresh_token=secrets.token_hex(32))
+    raise HTTPException(401, 'invalid email or password')
+
+
+@router.get('/me')
+def me(uid: str = Depends(current_user)) -> MeResponse:
+    user = fetch_one('SELECT id,email,name FROM users WHERE id=?', [uid])
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid Authorization token",
-        )
-    return user
-
-
-def user_id_from_headers(authorization: Optional[str] = None) -> str:
-    """Extract user_id from an Authorization: Bearer <token> header string."""
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid Authorization token",
-        )
-    token = authorization[len("Bearer ") :]
+        raise HTTPException(401, 'missing or invalid Authorization token')
     try:
-        payload = jwt.decode(token, jwt_secret(), algorithms=[ALGORITHM])
-        user_id: str = payload.get("sub")
-        if not user_id:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token",
-            )
-        return user_id
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token expired",
-        )
-    except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
-        )
+        portal = fetch_one('''SELECT portal_user_id,full_name,avatar_url FROM portal_accounts
+                              WHERE user_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1''', [uid])
+    except Exception:
+        logging.getLogger(__name__).warning('Portal identity temporarily unavailable')
+        portal = None
+    if portal:
+        user.update({key: value or '' for key, value in portal.items()})
+    return MeResponse(**user)

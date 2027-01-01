@@ -1,0 +1,289 @@
+"""The requests transport is replaced before any CUIMS interaction."""
+import json
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import requests
+
+from app.db import execute, fetch_one
+from tests.support import ApiCase
+
+
+LOGIN = '<input name="__VIEWSTATE" value="one">'
+CHALLENGE = '''<form action="./Login.aspx?step=two%2B&amp;id=x">
+<input name="__VIEWSTATE" value="two"><input name="__VIEWSTATEGENERATOR" value="generator">
+<input name="txtLoginPassword"><img id="imgCaptcha" src="/captcha.jpg"></form>'''
+SUMMARY = '''<script>getReport('example','term-1')</script>
+<div class="user-profile-link"><h6>Sam <small class="uid">26BCS00001</small></h6>
+<img src="data:image/png;base64,QUJD"></div>'''
+ROWS = [{'Code': 'M101', 'Title': 'Math', 'TotalAttended': 8, 'TotalDelivered': 10,
+         'name': 'Sam Student', 'Semester': 3, 'CGPA': '8.4'}]
+
+
+class CaptchaTests(ApiCase):
+    def setUp(self):
+        super().setUp()
+        self.replies = []
+        self.calls = []
+        self.enterContext(patch.object(requests.Session, 'send', autospec=True, side_effect=self.send))
+        self.link = {'portal_user_id': '26BCS00001', 'password': 'offline-only !+&'}
+        self.addCleanup(self.client.post, '/portal/disconnect', headers=self.headers)
+
+    def send(self, session, request, **kwargs):
+        self.assertEqual(urlsplit(request.url)[:2], ('https', 'students.cuchd.in'))
+        self.assertFalse(kwargs['allow_redirects'])
+        self.assertTrue(kwargs['timeout'])
+        self.calls.append((session, request))
+        value = self.replies.pop(0)
+        response = requests.Response()
+        response.url = request.url
+        response.status_code = 200
+        if isinstance(value, tuple):
+            response.status_code, response.headers['Location'] = value
+            value = ''
+        response._content = value if isinstance(value, bytes) else value.encode()
+        response._content_consumed = True
+        return response
+
+    def connect(self, **options):
+        result = self.client.post('/portal/connect', headers=self.headers, json=dict(self.link, **options))
+        self.assertEqual(result.status_code, 200)
+
+    def stage(self):
+        self.replies.extend([LOGIN, CHALLENGE, b'\xff\xd8\xffexample'])
+        response = self.client.get('/portal/captcha', headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('no-store', response.headers.get('cache-control', ''))
+        self.assertTrue(response.json()['captcha_image'].startswith('data:image/jpeg;base64,'))
+        return {'captcha_nonce': response.json()['captcha_nonce'], 'captcha_answer': 'EXAMPLE'}
+
+    def submit(self, data, headers=None):
+        return self.client.post('/portal/sync-captcha', headers=headers or self.headers, json=data)
+
+    def test_reload_needs_only_human_answer_and_saves_profile(self):
+        self.connect(stay_logged_in=True)
+        execute('UPDATE users SET branch=? WHERE id=?', ['My branch', self.uid])
+        body = self.stage()
+        self.assertEqual(self.submit(body, self.auth('student-2')).status_code, 400)
+        self.assertEqual(len(self.calls), 3)
+        self.replies.extend([(302, '/LandingPage.aspx'), '<html>Welcome</html>', '{}', SUMMARY,
+                             json.dumps({'d': json.dumps(ROWS)})])
+        response = self.submit(body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['scraped_count'], 1)
+        self.assertEqual(len({id(s) for s, _ in self.calls}), 1)
+        login = self.calls[3][1]
+        self.assertTrue(login.url.endswith('?step=two%2B&id=x'))
+        self.assertEqual(parse_qs(login.body)['txtcaptcha'], ['EXAMPLE'])
+        self.assertEqual(parse_qs(login.body)['txtLoginPassword'], [self.link['password']])
+        self.assertEqual(json.loads(self.calls[-1][1].body), {'UID': 'example', 'Session': 'term-1'})
+        self.assertEqual(self.submit(body).status_code, 400)
+        snap = self.client.get('/portal/snapshot', headers=self.headers).json()
+        self.assertEqual(snap['credential_health'], 'healthy')
+        self.assertEqual(snap['snapshots'][0]['payload']['records'][0]['attendance_pct'], 80)
+        student = fetch_one('SELECT name,semester,year,branch,cgpa FROM users WHERE id=?', [self.uid])
+        self.assertEqual(student, {'name': 'Student', 'semester': 3, 'year': 2, 'branch': 'My branch', 'cgpa': 8.4})
+        account = fetch_one('SELECT full_name,avatar_url FROM portal_accounts WHERE user_id=?', [self.uid])
+        self.assertEqual(account, {'full_name': 'Sam Student', 'avatar_url': 'data:image/png;base64,QUJD'})
+
+    def test_unsaved_password_is_for_one_interactive_login_only(self):
+        self.connect(stay_logged_in=False)
+        body = self.stage()
+        self.replies.append(CHALLENGE)
+        response = self.submit(dict(body, **self.link))
+        self.assertEqual(response.json()['sync_status'], 'captcha_required')
+        self.assertFalse(response.json()['automated'])
+        self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+        self.assertEqual(len(self.calls), 4)
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_no_authentication_on_invalid_input_or_disconnect(self):
+        self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+        self.connect()
+        body = self.stage()
+        self.assertEqual(self.submit(dict(body, captcha_answer='   ')).status_code, 400)
+        self.client.post('/portal/disconnect', headers=self.headers)
+        self.assertEqual(self.submit(body).status_code, 400)
+        self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_reconnect_revokes_pending_challenge_and_password(self):
+        self.connect()
+        body = self.stage()
+        self.connect(stay_logged_in=False)
+        self.assertEqual(self.submit(body).status_code, 400)
+        self.assertFalse(fetch_one('SELECT encrypted_creds FROM portal_accounts WHERE user_id=?',
+                                   [self.uid])['encrypted_creds'])
+        new = self.stage()
+        self.replies.append(CHALLENGE)
+        self.assertEqual(self.submit(new).json()['sync_status'], 'captcha_required')
+        self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+
+    def test_manual_identity_change_retires_unsaved_session(self):
+        self.connect(stay_logged_in=False)
+        body = self.stage()
+        session = self.calls[0][0]
+        with patch.object(session, 'close', wraps=session.close) as close:
+            for portal_id in ('Other', self.link['portal_user_id']):
+                result = self.client.post('/portal/sync', headers=self.headers,
+                                          json={'portal_user_id': portal_id, 'snapshot_type': 'marks', 'payload': {}})
+                self.assertEqual(result.status_code, 200)
+            close.assert_called_once()
+        self.assertEqual(self.submit(body).status_code, 400)
+        self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_legacy_fields_cannot_change_staged_identity_or_password(self):
+        self.connect()
+        body = self.stage()
+        self.assertEqual(self.submit(dict(body, portal_user_id='Other')).status_code, 400)
+        self.replies.append(CHALLENGE)
+        result = self.submit(dict(body, portal_user_id=self.link['portal_user_id'], password='ignored'))
+        self.assertEqual(result.json()['sync_status'], 'captcha_required')
+        self.assertEqual(parse_qs(self.calls[-1][1].body)['txtLoginPassword'], [self.link['password']])
+
+    def test_mobile_empty_password_uses_saved_credential(self):
+        self.connect()
+        body = self.stage()
+        self.replies.append(CHALLENGE)
+        response = self.submit(dict(body, portal_user_id=self.link['portal_user_id'], password=''))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(parse_qs(self.calls[-1][1].body)['txtLoginPassword'], [self.link['password']])
+
+    def test_disconnect_while_staging_discards_image_and_closes_session(self):
+        from app import portal_transport
+
+        self.connect()
+        stage = portal_transport.stage
+
+        def disconnect_before_publish(*args):
+            prompt = stage(*args)
+            self.client.post('/portal/disconnect', headers=self.headers)
+            return prompt
+
+        self.replies.extend([LOGIN, CHALLENGE, b'GIF8example'])
+        with patch.object(portal_transport, 'stage', side_effect=disconnect_before_publish), \
+                patch.object(requests.Session, 'close', autospec=True) as close:
+            response = self.client.get('/portal/captcha', headers=self.headers)
+            self.assertEqual(response.status_code, 409)
+            self.assertNotIn('captcha_nonce', response.text)
+            close.assert_called_once_with(self.calls[0][0])
+        self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+
+    def test_reconnect_while_submitting_cannot_save_old_dashboard(self):
+        from app import portal_transport
+
+        self.connect(stay_logged_in=False)
+        body = self.stage()
+        self.replies.extend([(302, '/LandingPage.aspx'), 'Welcome', '{}', SUMMARY, json.dumps(ROWS)])
+        submit = portal_transport.submit
+
+        def reconnect_before_save(*args, **kwargs):
+            dashboard = submit(*args, **kwargs)
+            self.connect(stay_logged_in=False)
+            return dashboard
+
+        with patch.object(portal_transport, 'submit', side_effect=reconnect_before_save):
+            self.assertEqual(self.submit(body).status_code, 409)
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+        self.stage()  # Replacing the old interaction must not discard the new one.
+
+    def test_malformed_report_cannot_confirm_login(self):
+        self.connect()
+        body = self.stage()
+        self.replies.extend([(302, '/LandingPage.aspx'), 'Welcome', '{}', SUMMARY, CHALLENGE])
+        self.assertEqual(self.submit(body).status_code, 502)
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_wrong_dashboard_identity_or_error_rows_cannot_be_saved(self):
+        self.connect()
+        for page, report in [(SUMMARY.replace('26BCS00001', '26BCS00002'), ROWS),
+                             (SUMMARY, [{'error': 'unexpected'}])]:
+            body = self.stage()
+            self.replies.extend([(302, '/LandingPage.aspx'), 'Welcome', '{}', page, json.dumps(report)])
+            self.assertEqual(self.submit(body).status_code, 502)
+            self.replies.clear()  # Identity mismatch can be detected before fetching the report.
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_failed_staging_closes_session_and_does_not_echo_private_url(self):
+        self.connect()
+        with patch.object(requests.Session, 'close', autospec=True) as close:
+            self.replies.extend([LOGIN, CHALLENGE, b'not an image'])
+            response = self.client.get('/portal/captcha', headers=self.headers)
+            self.assertEqual(response.status_code, 502)
+            self.assertNotIn('step=two', response.text)
+            close.assert_called_once_with(self.calls[0][0])
+
+    def test_unexpected_landing_does_not_create_a_snapshot(self):
+        self.connect()
+        body = self.stage()
+        self.replies.extend([(302, '/error.html'), '<html>Not signed in</html>'])
+        result = self.submit(body)
+        self.assertFalse(result.is_success and result.json().get('automated'))
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+        self.assertEqual(len(self.calls), 5)
+
+    def test_expiry_and_corrupt_saved_record(self):
+        self.connect()
+        with patch('app.portal_cuims.monotonic', return_value=10):
+            body = self.stage()
+        with patch('app.portal_cuims.monotonic', return_value=1000):
+            self.assertEqual(self.submit(body).status_code, 400)
+        execute('UPDATE portal_accounts SET encrypted_creds=? WHERE user_id=?', ['broken-record', self.uid])
+        result = self.client.get('/portal/captcha', headers=self.headers)
+        self.assertGreaterEqual(result.status_code, 400)
+        self.assertNotIn('broken-record', result.text)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_unsaved_password_expires_before_staging(self):
+        with patch('app.portal_cuims.monotonic', return_value=10):
+            self.connect(stay_logged_in=False)
+        with patch('app.portal_cuims.monotonic', return_value=1000):
+            self.assertEqual(self.client.get('/portal/captcha', headers=self.headers).status_code, 400)
+        self.assertFalse(self.calls)
+
+    def test_new_challenge_replaces_old_and_never_reposts_password(self):
+        self.connect()
+        before = self.stage()
+        latest = self.stage()
+        self.assertEqual(self.submit(before).status_code, 400)
+        self.replies.append((307, '/other'))
+        self.assertEqual(self.submit(latest).status_code, 502)
+        self.assertEqual(self.submit(latest).status_code, 400)
+        self.assertEqual(len(self.calls), 7)
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_authenticated_landing_table_fallback(self):
+        self.connect()
+        body = self.stage()
+        table = '<table><tr><td>Math</td><td>83%</td><td>9/10</td></tr></table>'
+        self.replies.extend([(302, '/LandingPage.aspx'), table, '{}', SUMMARY, '{"d":"No Data Found"}'])
+        response = self.submit(body)
+        self.assertEqual(response.json()['scraped_count'], 1)
+        snap = self.client.get('/portal/snapshot', headers=self.headers).json()
+        self.assertEqual(snap['snapshots'][0]['payload']['records'][0]['attendance_pct'], 83)
+
+    def test_mismatched_landing_identity_prevents_sync_and_table_fallback(self):
+        self.connect()
+        landing = ('<div class="user-profile-link"><small class="uid">26BCS00002</small></div>'
+                   '<table><tr><td>Math</td><td>83%</td><td>9/10</td></tr></table>')
+        for report in ([], ROWS):
+            with self.subTest(has_report=bool(report)):
+                body = self.stage()
+                self.replies.extend([(302, '/LandingPage.aspx'), landing, '{}', SUMMARY, json.dumps(report)])
+                result = self.submit(body)
+                self.replies.clear()
+                self.assertEqual(result.status_code, 502)
+                self.assertNotIn('26BCS00002', result.text)
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_reject_external_redirects_images_and_actions(self):
+        self.connect()
+        for replies in [[(302, 'https://example.invalid/next')],
+                        [LOGIN, CHALLENGE.replace('/captcha.jpg', 'http://students.cuchd.in/img')],
+                        [LOGIN, CHALLENGE.replace('./Login.aspx', '//example.invalid/Login.aspx')]]:
+            self.replies.extend(replies)
+            result = self.client.get('/portal/captcha', headers=self.headers)
+            self.assertGreaterEqual(result.status_code, 400)
+            self.assertNotIn(self.link['password'], result.text)
+            self.assertFalse(self.replies)

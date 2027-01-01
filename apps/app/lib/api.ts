@@ -37,11 +37,15 @@ type RequestOptions = {
   method?: "GET" | "POST";
   body?: unknown;
   token?: string | null;
+  timeoutMs?: number;
 };
 
 export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, token } = opts;
+  const { method = "GET", body, token, timeoutMs } = opts;
+  const controller = timeoutMs ? new AbortController() : undefined;
+  const timer = controller && setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
+  let text: string;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       method,
@@ -50,12 +54,18 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller?.signal,
     });
+    text = await res.text();
   } catch {
+    if (controller?.signal.aborted) {
+      throw new ApiError(0, "Upload timed out. Check the course before retrying.");
+    }
     throw new ApiError(0, `Cannot reach the API at ${API_BASE}. Is the server running?`);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 
-  const text = await res.text();
   let data: any = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -80,6 +90,7 @@ export type PortalConnectInput = {
   portal_user_id: string;
   password: string;
   stay_logged_in: boolean;
+  consent: boolean;
 };
 
 export type PortalConnectResult = {
@@ -88,100 +99,59 @@ export type PortalConnectResult = {
   user: User;
 };
 
-// Unified portal sign-in. The deployed backend exposes POST /portal/connect as
-// a Bearer-authenticated credential link rather than the spec's token-returning
-// sign-in, so try the spec contract first and fall back to a synthetic
-// CUIMS-only session through /auth/login + /auth/register when needed.
-const BRIDGE_EMAIL_DOMAIN = "cuims.campusgear.local";
+function requirePortalConsent(consent: boolean) {
+  if (consent !== true) throw new ApiError(403, "Portal consent is required.");
+}
+
+function linkBody(input: PortalConnectInput): PortalConnectInput {
+  requirePortalConsent(input.consent);
+  return {
+    portal_user_id: input.portal_user_id.trim(),
+    password: input.password,
+    stay_logged_in: input.stay_logged_in === true,
+    consent: input.consent,
+  };
+}
+
+function sessionToken(result: Partial<PortalConnectResult>): string {
+  if (typeof result?.access_token !== "string" || !result.access_token.trim()) {
+    throw new ApiError(502, "Sign-in did not return a session.");
+  }
+  return result.access_token;
+}
+
+function sessionResult(result: Partial<PortalConnectResult>, id: string, portalId: string): PortalConnectResult {
+  if (typeof id !== "string" || !id.trim() || id.includes("@") || typeof portalId !== "string" || !portalId.trim()) {
+    throw new ApiError(502, "Sign-in did not return a valid account ID.");
+  }
+  return {
+    access_token: sessionToken(result),
+    refresh_token: result.refresh_token ?? "",
+    user: { id, portal_user_id: portalId.trim() },
+  };
+}
 
 export async function portalConnect(input: PortalConnectInput): Promise<PortalConnectResult> {
-  const portalUserId = input.portal_user_id.trim();
-
-  // 1) Spec contract: POST /portal/connect returns { access_token, refresh_token, user }.
+  const body = linkBody(input);
   try {
-    const direct = await api<Partial<PortalConnectResult>>("/portal/connect", {
-      method: "POST",
-      body: input,
-    });
-    if (direct && typeof direct.access_token === "string" && direct.access_token) {
-      return {
-        access_token: direct.access_token,
-        refresh_token: direct.refresh_token ?? "",
-        user: direct.user ?? { id: "", portal_user_id: portalUserId },
-      };
-    }
+    const result = await api<PortalConnectResult>("/portal/connect", { method: "POST", body });
+    return sessionResult(result, result?.user?.id, result?.user?.portal_user_id);
   } catch (err) {
-    if (err instanceof ApiError && err.status === 0) throw err; // API unreachable.
-    // Any other error: fall through to the bridge (wrong creds are re-checked below).
-  }
-
-  // 2) Fallback: synthetic CUIMS-only session via the email/password auth endpoints.
-  const email = `${portalUserId.toLowerCase()}@${BRIDGE_EMAIL_DOMAIN}`;
-  type AuthResponse = { access_token: string; refresh_token?: string };
-
-  const tryLogin = async (): Promise<AuthResponse | null> => {
-    try {
-      return await api<AuthResponse>("/auth/login", {
-        method: "POST",
-        body: { email, password: input.password },
-      });
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 400 || err.status === 401 || err.status === 404)) {
-        return null;
-      }
+    // Only older deployments require an existing app session for this route.
+    if (!(err instanceof ApiError && err.status === 401 && /^Missing or invalid Authorization token\.?$/i.test(err.message))) {
       throw err;
     }
+  }
+
+  const credentials = {
+    email: `${body.portal_user_id.toLowerCase()}@cuims.campusgear.local`,
+    password: body.password,
   };
-
-  let auth: AuthResponse | null = null;
-  try {
-    auth = await tryLogin();
-    if (!auth) {
-      try {
-        await api("/auth/register", {
-          method: "POST",
-          body: { email, password: input.password, name: portalUserId },
-        });
-      } catch (err) {
-        if (!(err instanceof ApiError) || (err.status !== 400 && err.status !== 409)) throw err;
-      }
-      auth = await tryLogin();
-    }
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 0) throw err;
-    auth = null;
-  }
-
-  if (auth && auth.access_token) {
-    // Best-effort: attach CUIMS credentials to the new session.
-    try {
-      await api("/portal/connect", {
-        method: "POST",
-        body: { portal_user_id: portalUserId, password: input.password },
-        token: auth.access_token,
-      });
-    } catch {
-      // Linking is optional here; the session token is still valid.
-    }
-
-    let uid = email;
-    try {
-      const profile = await api<{ id?: string; email?: string; name?: string }>("/auth/me", {
-        token: auth.access_token,
-      });
-      uid = profile?.id || profile?.email || email;
-    } catch {
-      // Keep the synthetic id when /auth/me is unavailable.
-    }
-
-    return {
-      access_token: auth.access_token,
-      refresh_token: auth.refresh_token ?? "",
-      user: { id: uid, portal_user_id: portalUserId },
-    };
-  }
-
-  throw new ApiError(401, "That user ID or password didn't match.");
+  const auth = await api<Partial<PortalConnectResult>>("/auth/login", { method: "POST", body: credentials });
+  const token = sessionToken(auth);
+  await portalConnectLegacy(token, body);
+  const profile = await api<{ id: string }>("/auth/me", { token });
+  return sessionResult(auth, profile?.id, body.portal_user_id);
 }
 
 // ── PYQ Oracle ───────────────────────────────────────────────────────────────
@@ -209,6 +179,7 @@ export type PyqQuestion = {
   marks: number;
   year_seen: number;
   topic_name: string;
+  out_of_syllabus?: boolean;
 };
 
 export type PyqTopicInsight = {
@@ -254,6 +225,9 @@ export function uploadPyq(token: string, input: PyqUploadInput) {
   }>("/pyq/upload", { method: "POST", body: input, token });
 }
 
+// Extraction alone can take 52 seconds, before database writes and transfer time.
+const PYQ_FILE_TIMEOUT_MS = 120_000;
+
 export function uploadPyqFile(
   token: string,
   input: {
@@ -272,7 +246,8 @@ export function uploadPyqFile(
     paper_id: string;
     questions_added: number;
     topics_created: number;
-  }>("/pyq/upload-file", { method: "POST", body: input, token });
+    failures?: { index: number; file_name: string; reason: string }[];
+  }>("/pyq/upload-file", { method: "POST", body: input, token, timeoutMs: PYQ_FILE_TIMEOUT_MS });
 }
 
 export type SyllabusTopicInput = {
@@ -308,7 +283,7 @@ export function uploadPyqSyllabusFile(
     course_id: string;
     syllabus_id: string;
     topics_created: number;
-  }>("/pyq/syllabus-file", { method: "POST", body: input, token });
+  }>("/pyq/syllabus-file", { method: "POST", body: input, token, timeoutMs: PYQ_FILE_TIMEOUT_MS });
 }
 
 export type PyqTopicLikelihood = {
@@ -1095,14 +1070,11 @@ export function getPortalSnapshot(token: string) {
 
 // ── Phase H: credential connect / disconnect / status / attempt-sync / import ────
 
-export type ConnectRequest = {
-  portal_user_id?: string;
-  password: string;
-};
+export type ConnectRequest = PortalConnectInput;
 
 export type ConnectResponse = {
   portal_account_id: string;
-  synced: boolean;
+  synced: boolean; // Retention acknowledgement, not CUIMS verification.
 };
 
 export type DisconnectResponse = {
@@ -1132,8 +1104,14 @@ export type ImportResponse = {
   preview: unknown;
 };
 
-export function portalConnectLegacy(token: string, input: ConnectRequest) {
-  return api<ConnectResponse>("/portal/connect", { method: "POST", body: input, token });
+export async function portalConnectLegacy(token: string, input: ConnectRequest) {
+  if (!token?.trim()) throw new ApiError(401, "Sign in before linking CUIMS.");
+  const body = linkBody(input);
+  const result = await api<ConnectResponse>("/portal/connect", { method: "POST", body, token });
+  if (typeof result?.portal_account_id !== "string" || !result.portal_account_id.trim() || typeof result.synced !== "boolean") {
+    throw new ApiError(502, "The server did not confirm the CUIMS link.");
+  }
+  return result;
 }
 
 export function portalDisconnect(token: string) {
@@ -1152,7 +1130,7 @@ export function portalImport(token: string, input: ImportRequest) {
   return api<ImportResponse>("/portal/import", { method: "POST", body: input, token });
 }
 
-// ── Phase H: CAPTCHA auto-sync ─────────────────────────────────────────────
+// ── Manual CAPTCHA sync ─────────────────────────────────────────────────────
 
 export type CaptchaRequest = {
   portal_name?: string;
@@ -1165,7 +1143,7 @@ export type CaptchaResponse = {
 
 export type SyncCaptchaRequest = {
   portal_user_id: string;
-  password: string;
+  consent: boolean;
   captcha_answer: string;
   captcha_nonce: string;
 };
@@ -1178,17 +1156,16 @@ export type SyncCaptchaResponse = {
 };
 
 export function portalCaptcha(token: string, input?: CaptchaRequest) {
-  return api<CaptchaResponse>("/portal/captcha", {
-    method: "GET",
-    body: input ?? undefined,
-    token,
-  });
+  const query = input?.portal_name ? `?portal_name=${encodeURIComponent(input.portal_name)}` : "";
+  return api<CaptchaResponse>(`/portal/captcha${query}`, { token });
 }
 
-export function portalSyncCaptcha(token: string, input: SyncCaptchaRequest) {
+export async function portalSyncCaptcha(token: string, input: SyncCaptchaRequest) {
+  const { portal_user_id, captcha_nonce, captcha_answer, consent } = input;
+  requirePortalConsent(consent);
   return api<SyncCaptchaResponse>("/portal/sync-captcha", {
     method: "POST",
-    body: input,
+    body: { portal_user_id, captcha_nonce, captcha_answer, consent },
     token,
   });
 }
@@ -1212,6 +1189,7 @@ export type ShareType =
   | "gig_card"
   | "cal_card";
 
-export function createShare(input: { share_type: ShareType; ref_id: string; owner_id: string }) {
-  return api<{ slug: string; url: string }>("/share", { method: "POST", body: input });
+export async function createShare(token: string, input: { share_type: ShareType; ref_id: string; owner_id: string }) {
+  if (!token?.trim()) throw new ApiError(401, "Sign in to share.");
+  return api<{ slug: string; url: string }>("/share", { method: "POST", body: input, token });
 }

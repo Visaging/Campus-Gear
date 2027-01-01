@@ -167,12 +167,12 @@ export default function GigStartScreen() {
   };
 
   const shareProfile = async (profileId: string) => {
-    if (!user) return;
+    if (!token || !user) return;
     setError(null);
     setSharingId(profileId);
     setShareForId(profileId);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "gig_card",
         ref_id: profileId,
         owner_id: user.id,

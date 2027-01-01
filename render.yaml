@@ -1,12 +1,9 @@
-# Render Blueprint for the Project Idk API (Phase C card-free fallback).
-#
-# Deploy: push this repo to GitHub, then in Render choose
-#   New + → Blueprint → select the repo.
-# Render prompts for the `sync: false` secrets below. Required:
-#   DATABASE_URL      libsql://<db>-<org>.turso.io  (Turso, Mumbai aws-ap-south-1)
+# Campus Gear FastAPI. The existing Blueprint deploys on push to master.
+# Keep these secrets in Render. Do not rotate them during a runtime update.
+#   DATABASE_URL      libsql://<db>-<org>.turso.io
 #   TURSO_AUTH_TOKEN  Turso database token
 #   JWT_SECRET        32+ byte random string
-#   PORTAL_CRED_KEY   64 hex chars (must match the GitHub Actions worker secret)
+#   PORTAL_CRED_KEY   64 hex characters or 32 raw UTF-8 bytes
 #
 # The service is exposed at https://<service-name>.onrender.com with automatic
 # HTTPS. Free instances sleep after 15 minutes of inactivity and cold-start on
@@ -15,22 +12,10 @@
 # DATABASE_URL, or (for a libsql:// URL) TURSO_AUTH_TOKEN is missing — check the
 # Render logs if the deploy fails its health check.
 #
-# Optional variables can be added in the Render dashboard after creation:
-#   OPENROUTER_API_KEY  OpenRouter free-tier key — preferred AI provider for all
-#                       module endpoints when set (https://openrouter.ai/).
-#                       Fixed in code to a free-model fallback chain:
-#                       particle-ai/particle-1:free → openrouter/free.
-#   GEMINI_API_KEY      Gemini fallback for AI modules + PYQ OCR vision.
-#                       Images go straight to Gemini vision — no local OCR
-#                       engines run on the server at all.
-#   GEMINI_MODEL        optional override; default is a fallback chain tried in
-#                       order: gemini-3.5-flash-lite → gemini-3.8-flash →
-#                       gemini-3.6-flash → gemini-flash-latest (retired models
-#                       auto-skip, so this rarely needs setting)
-#   PYQ_MATCH_CONCURRENCY  max parallel LLM topic matches per batch upload
-#                       (default 4; lower it if the free OpenRouter tier
-#                       rate-limits, raise it for faster matching)
-#   RUST_LOG            defaults to info
+# Optional dashboard settings for both text and vision (no local API OCR):
+#   OPENROUTER_API_KEY, OPENROUTER_MODEL, OPENROUTER_FALLBACK_MODEL
+#   GEMINI_API_KEY, GEMINI_MODEL (fallback after OpenRouter)
+#   PYQ_MATCH_CONCURRENCY (default 4), PYQ_VISION_CONCURRENCY (default 3)
 
 services:
   - type: web
@@ -44,10 +29,6 @@ services:
     envVars:
       - key: IDK_ENV
         value: production
-      - key: LOG_FORMAT
-        value: json
-      - key: RUST_LOG
-        value: info
       - key: DATABASE_URL
         sync: false
       - key: TURSO_AUTH_TOKEN

@@ -93,11 +93,11 @@ export default function StudentPassScreen() {
   };
 
   const sharePass = async () => {
-    if (!user) return;
+    if (!token || !user) return;
     setError(null);
     setSharing(true);
     try {
-      const res = await createShare({
+      const res = await createShare(token, {
         share_type: "pass_card",
         ref_id: user.id,
         owner_id: user.id,

@@ -1,5 +1,5 @@
-// apps/app/app/modules/portal-feeder.tsx — Portal Feeder: Phase H credential connect + manual CUIMS snapshots.
-import { useEffect, useState } from "react";
+// Portal Feeder: user-guided CUIMS verification and manual snapshots.
+import { useEffect, useRef, useState } from "react";
 import { ScrollView, View, Image } from "react-native";
 import { useRouter } from "expo-router";
 import {
@@ -14,21 +14,27 @@ import {
   useTheme,
 } from "../components/design-system";
 import { useAuth } from "../../lib/auth";
+import { usePortalForm } from "../../lib/usePortalForm";
 import {
   portalSync,
   getPortalSnapshot,
   portalConnectLegacy as portalConnect,
-  portalDisconnect,
   portalStatus,
   portalAttemptSync,
   portalImport,
   portalCaptcha,
   portalSyncCaptcha,
-  type PortalAccount,
-  type PortalSnapshot,
+  type CaptchaResponse,
 } from "../../lib/api";
 
 type SnapshotType = "attendance" | "marks" | "timetable" | "results";
+type PortalData = Awaited<ReturnType<typeof getPortalSnapshot>>;
+type Action = "connect" | "disconnect" | "status" | "import" | "save" | "fetch" | "sync";
+type Challenge = CaptchaResponse & {
+  version: number;
+  portalUserId: string;
+  temporary: boolean;
+};
 
 const SNAPSHOT_TYPES: { id: SnapshotType; label: string }[] = [
   { id: "attendance", label: "Attendance" },
@@ -54,13 +60,12 @@ const TYPE_PLACEHOLDERS: Record<string, { a: string; b: string }> = {
 export default function PortalFeederScreen() {
   const router = useRouter();
   const theme = useTheme();
-  const { token, user, ready } = useAuth();
+  const { token, user, ready, portalLink, setPortalLink, portalDisconnect } = useAuth();
 
-  const [account, setAccount] = useState<PortalAccount | null>(null);
-  const [snapshots, setSnapshots] = useState<PortalSnapshot[]>([]);
-  const [credentialHealth, setCredentialHealth] = useState<string | null>(null);
-  const [diffSummary, setDiffSummary] = useState<string | null>(null);
+  const [data, setData] = useState<PortalData>({ account: null, snapshots: [] });
+  const { account, snapshots, credential_health: credentialHealth, diff_summary: diffSummary } = data;
   const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState("");
 
   const [portalUserId, setPortalUserId] = useState("");
   const [snapshotType, setSnapshotType] = useState<SnapshotType>("attendance");
@@ -68,66 +73,99 @@ export default function PortalFeederScreen() {
   const [fieldB, setFieldB] = useState("");
   const [note, setNote] = useState("");
 
-  // Phase H credential connect fields
-  const [connectUserId, setConnectUserId] = useState("");
-  const [password, setPassword] = useState("");
-  const [stayLoggedIn, setStayLoggedIn] = useState(true);
-
-  // Phase H paste import fields
+  const { id: connectUserId, password, stayLoggedIn, consent, updateForm, hasCurrentConsent } =
+    usePortalForm(portalLink?.mode !== "temporary");
   const [pasteText, setPasteText] = useState("");
   const [pasteType, setPasteType] = useState<SnapshotType>("marks");
 
-  // Phase H CAPTCHA auto-sync fields
-  const [captchaImage, setCaptchaImage] = useState<string | null>(null);
-  const [captchaNonce, setCaptchaNonce] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [captchaAnswer, setCaptchaAnswer] = useState("");
-  const [syncingCaptcha, setSyncingCaptcha] = useState(false);
-
-  const [saving, setSaving] = useState(false);
+  const challengeVersion = useRef(0);
+  const activeToken = useRef<string | null>(null);
+  const inFlight = useRef(false);
+  const [action, setAction] = useState<Action | null>(null);
+  const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  // A restored app session does not tell us whether CUIMS credentials were saved.
+  const linkedId = account?.portal_user_id?.trim() || portalLink?.portalUserId || "";
+  const unavailable = portalLink?.mode === "unavailable";
+  const busy = loading || action !== null;
+  const canFetch = consent && !!linkedId && !unavailable && !busy;
+
+  // Invalidate synchronously: callbacks can run twice before React re-renders.
+  function clearChallenge() {
+    challengeVersion.current++;
+    setChallenge(null);
+    setCaptchaAnswer("");
+  }
+
   useEffect(() => {
+    clearChallenge();
+  }, [token, linkedId, portalLink]);
+
+  useEffect(() => {
+    activeToken.current = ready ? token : null;
+    inFlight.current = false;
+    setAction(null);
+    setData({ account: null, snapshots: [] });
+    setLoading(true);
+    setStatus("");
+    setMessage("");
+    setError(null);
+    updateForm({ id: "", password: "", consent: false, stayLoggedIn: portalLink?.mode !== "temporary" });
+    setPortalUserId("");
+    setFieldA("");
+    setFieldB("");
+    setNote("");
+    setPasteText("");
     if (!ready || !token) return;
     let cancelled = false;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await getPortalSnapshot(token);
-        if (!cancelled) {
-          setAccount(res.account);
-          setSnapshots(res.snapshots);
-          setCredentialHealth(res.credential_health ?? null);
-          setDiffSummary(res.diff_summary ?? null);
-        }
-      } catch (e: any) {
-        if (!cancelled) setError(e?.message ?? "Failed to load portal snapshots.");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+    getPortalSnapshot(token)
+      .then(result => { if (!cancelled) setData(result); })
+      .catch(e => { if (!cancelled) setError(e?.message ?? "Failed to load portal snapshots."); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    portalStatus(token)
+      .then(result => { if (!cancelled) setStatus(result.message); })
+      .catch(e => { if (!cancelled) setStatus(e?.message ?? "Portal status unavailable."); });
     return () => {
       cancelled = true;
+      activeToken.current = null;
+      challengeVersion.current++;
     };
   }, [ready, token]);
 
-  const loadStatus = async () => {
-    if (!token) return;
+  async function refreshHistory() {
+    if (activeToken.current !== token) return;
     try {
-      const res = await portalStatus(token);
-      // display status message but keep UI focused on manual flow
-      console.log("portal status:", res.message);
-    } catch {
-      // status is informational only
+      const result = await getPortalSnapshot(token);
+      if (activeToken.current === token) setData(result);
+    } catch (e: any) {
+      if (activeToken.current === token) setError(e?.message ?? "Could not refresh portal snapshots.");
     }
-  };
+  }
 
-  useEffect(() => {
-    if (ready && token) loadStatus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, token]);
+  async function run(kind: Action, perform: () => Promise<void>) {
+    if (!token || activeToken.current !== token || loading || inFlight.current) return;
+    if ((kind === "connect" || kind === "fetch" || kind === "sync") && !hasCurrentConsent()) return;
+    inFlight.current = true;
+    setAction(kind);
+    setError(null);
+    setMessage("");
+    try {
+      await perform();
+    } catch (e: any) {
+      if (activeToken.current === token) setError(e?.message || "Could not complete the portal action.");
+    } finally {
+      if (activeToken.current === token) {
+        inFlight.current = false;
+        setAction(null);
+      }
+    }
+  }
 
   const save = async () => {
-    if (!token) return;
+    if (!token || busy) return;
     setError(null);
 
     let payload: Record<string, unknown>;
@@ -167,174 +205,133 @@ export default function PortalFeederScreen() {
       payload = { semester: fieldA.trim(), details: note.trim() };
     }
 
-    setSaving(true);
-    try {
+    return run("save", async () => {
+      const id = portalUserId.trim();
+      if (id && id !== linkedId) clearChallenge();
       await portalSync(token, {
         portal_name: "CUIMS",
-        portal_user_id: portalUserId.trim() || undefined,
+        portal_user_id: id || undefined,
         snapshot_type: snapshotType,
         payload,
       });
-      const res = await getPortalSnapshot(token);
-      setAccount(res.account);
-      setSnapshots(res.snapshots);
-      setCredentialHealth(res.credential_health ?? null);
-      setDiffSummary(res.diff_summary ?? null);
+      if (activeToken.current !== token) return;
+      if (id && id !== linkedId) {
+        setPortalLink({ portalUserId: id, mode: "unavailable" });
+      }
       setFieldA("");
       setFieldB("");
       setNote("");
-    } catch (e: any) {
-      setError(e?.message ?? "Could not save the snapshot.");
-    } finally {
-      setSaving(false);
-    }
+      await refreshHistory();
+    });
   };
 
-  const handleConnect = async () => {
-    if (!token) return;
-    setError(null);
-    if (!connectUserId.trim()) {
-      setError("Enter your CUIMS user ID.");
+  const handleConnect = () => run("connect", async () => {
+    const id = connectUserId.trim();
+    if (!id || !password) {
+      setError("Enter your CUIMS user ID and password.");
       return;
     }
-    if (!password) {
-      setError("Enter your CUIMS password.");
-      return;
-    }
-    setSaving(true);
-    try {
-      await portalConnect(token, {
-        portal_user_id: connectUserId.trim(),
-        password,
-      });
-      const res = await getPortalSnapshot(token);
-      setAccount(res.account);
-      setSnapshots(res.snapshots);
-      setCredentialHealth(res.credential_health ?? null);
-      setDiffSummary(res.diff_summary ?? null);
-      setConnectUserId("");
-      setPassword("");
-      setStayLoggedIn(true);
-    } catch (e: any) {
-      setError(e?.message ?? "Could not connect portal credentials.");
-    } finally {
-      setSaving(false);
-    }
-  };
+    clearChallenge();
+    updateForm({ password: "" });
+    const result = await portalConnect(token, {
+      portal_user_id: id,
+      password,
+      stay_logged_in: stayLoggedIn,
+      consent,
+    });
+    if (activeToken.current !== token) return;
+    // The new link supersedes the old account ID even if reloading history fails.
+    setData(previous => ({ ...previous, account: null }));
+    setPortalLink({ portalUserId: id, mode: result.synced ? "saved" : "temporary" });
+    updateForm({ id: "" });
+    setMessage(result.synced
+      ? "CUIMS credentials saved. Enter a CAPTCHA to verify access."
+      : "CUIMS credentials linked for one attempt. Enter a CAPTCHA within five minutes.");
+    await refreshHistory();
+  });
 
-  const handleDisconnect = async () => {
-    if (!token) return;
-    setError(null);
-    try {
-      await portalDisconnect(token);
-      setAccount(null);
-      setSnapshots([]);
-      setCredentialHealth(null);
-      setDiffSummary(null);
-    } catch (e: any) {
-      setError(e?.message ?? "Could not disconnect portal.");
-    }
-  };
+  const handleDisconnect = () => run("disconnect", async () => {
+    clearChallenge();
+    updateForm({ password: "" });
+    await portalDisconnect();
+    if (activeToken.current !== token) return;
+    updateForm({ id: "", consent: false });
+    setMessage("CUIMS credentials removed. Your app session and snapshots are unchanged.");
+    await refreshHistory();
+  });
 
-  const handleAttemptSync = async () => {
-    if (!token) return;
-    setError(null);
-    setSaving(true);
-    try {
-      await portalAttemptSync(token);
-      const res = await getPortalSnapshot(token);
-      setAccount(res.account);
-      setSnapshots(res.snapshots);
-      setCredentialHealth(res.credential_health ?? null);
-      setDiffSummary(res.diff_summary ?? null);
-    } catch (e: any) {
-      setError(e?.message ?? "Attempt sync failed.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleAttemptSync = () => run("status", async () => {
+    const result = await portalAttemptSync(token);
+    if (activeToken.current !== token) return;
+    setMessage(result.message);
+    await refreshHistory();
+  });
 
-  const handleImport = async () => {
-    if (!token) return;
-    setError(null);
+  const handleImport = () => run("import", async () => {
     if (!pasteText.trim()) {
       setError("Paste some CUIMS data first.");
       return;
     }
-    setSaving(true);
-    try {
-      const res = await portalImport(token, {
-        snapshot_type: pasteType,
-        raw_text: pasteText,
-      });
-      const snap = await getPortalSnapshot(token);
-      setAccount(snap.account);
-      setSnapshots(snap.snapshots);
-      setCredentialHealth(snap.credential_health ?? null);
-      setDiffSummary(snap.diff_summary ?? null);
-      setPasteText("");
-      setError(null);
-    } catch (e: any) {
-      setError(e?.message ?? "Import failed.");
-    } finally {
-      setSaving(false);
-    }
-  };
+    await portalImport(token, { snapshot_type: pasteType, raw_text: pasteText });
+    if (activeToken.current !== token) return;
+    setPasteText("");
+    await refreshHistory();
+  });
 
-  const handleFetchCaptcha = async () => {
-    if (!token) return;
-    setError(null);
-    setSaving(true);
-    try {
-      const res = await portalCaptcha(token, { portal_name: "CUIMS" });
-      setCaptchaImage(res.captcha_image ?? null);
-      setCaptchaNonce(res.captcha_nonce ?? null);
-      setCaptchaAnswer("");
-    } catch (e: any) {
-      setError(e?.message ?? "Could not fetch CAPTCHA image.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  function captchaFailure(reason: string, temporaryConsumed = false) {
+    const missingLink = /connect your CUIMS|credentials unavailable|account changed|different portal ID/i.test(reason);
+    if (missingLink) setPortalLink({ portalUserId: linkedId, mode: "unavailable" });
+    const next = missingLink || temporaryConsumed
+      ? "Reconnect CUIMS before requesting another image."
+      : "Request a fresh CAPTCHA image to try again.";
+    setError(`${reason} ${next}`);
+  }
 
-  const handleSyncCaptcha = async () => {
-    if (!token) return;
-    setError(null);
-    if (!connectUserId.trim()) {
-      setError("Enter your CUIMS user ID first.");
-      return;
-    }
-    if (!captchaNonce) {
-      setError("Please fetch a CAPTCHA image first.");
-      return;
-    }
-    if (!captchaAnswer.trim()) {
-      setError("Enter the CAPTCHA code shown in the image.");
-      return;
-    }
-    setSyncingCaptcha(true);
+  const handleFetchCaptcha = () => run("fetch", async () => {
+    if (!canFetch) return;
+    clearChallenge();
+    const version = challengeVersion.current;
     try {
-      const res = await portalSyncCaptcha(token, {
-        portal_user_id: connectUserId.trim(),
-        password,
-        captcha_answer: captchaAnswer.trim(),
-        captcha_nonce: captchaNonce,
+      const result = await portalCaptcha(token, { portal_name: "CUIMS" });
+      if (version !== challengeVersion.current) return;
+      const { captcha_image, captcha_nonce } = result ?? {};
+      if (typeof captcha_image !== "string" || !/^data:image\/[\w.+-]+;base64,[a-z0-9+/]+={0,2}$/i.test(captcha_image) ||
+          typeof captcha_nonce !== "string" || !captcha_nonce.trim() || captcha_nonce.length > 64) {
+        throw new Error("Incomplete CAPTCHA challenge.");
+      }
+      setChallenge({
+        captcha_image, captcha_nonce, version, portalUserId: linkedId,
+        temporary: portalLink?.mode === "temporary",
       });
-      const snap = await getPortalSnapshot(token);
-      setAccount(snap.account);
-      setSnapshots(snap.snapshots);
-      setCredentialHealth(snap.credential_health ?? null);
-      setDiffSummary(snap.diff_summary ?? null);
-      setCaptchaImage(null);
-      setCaptchaNonce(null);
-      setCaptchaAnswer("");
-      setError(null);
     } catch (e: any) {
-      setError(e?.message ?? "CAPTCHA sync failed — try again.");
-    } finally {
-      setSyncingCaptcha(false);
+      if (version === challengeVersion.current) captchaFailure(e?.message || "Could not fetch CAPTCHA image.");
     }
-  };
+  });
+
+  const handleSyncCaptcha = () => run("sync", async () => {
+    const answer = captchaAnswer.trim();
+    if (!consent || !answer || !challenge || challenge.version !== challengeVersion.current) return;
+    // Submission consumes the nonce and any one-use credentials, even if the reply is lost.
+    clearChallenge();
+    if (challenge.temporary) setPortalLink({ portalUserId: challenge.portalUserId, mode: "unavailable" });
+    try {
+      const result = await portalSyncCaptcha(token, {
+        portal_user_id: challenge.portalUserId,
+        captcha_nonce: challenge.captcha_nonce,
+        captcha_answer: answer,
+        consent,
+      });
+      if (activeToken.current !== token) return;
+      if (result?.automated !== true || result.sync_status !== "synced") {
+        captchaFailure(result?.message || "CUIMS login failed.", challenge.temporary);
+        return;
+      }
+      setMessage(result.message || "CUIMS sync complete.");
+      await refreshHistory();
+    } catch (e: any) {
+      if (activeToken.current === token) captchaFailure(e?.message || "CAPTCHA sync failed.", challenge.temporary);
+    }
+  });
 
   // ── Auth gate ──────────────────────────────────────────────────────────────
   if (!ready) {
@@ -373,45 +370,68 @@ export default function PortalFeederScreen() {
           Manual sync from your college portal — record what matters and Idk keeps the history.
         </CampusGearText>
 
+        {message ? (
+          <CampusGearText size={14} accessibilityLiveRegion="polite" style={{ marginBottom: 12 }}>{message}</CampusGearText>
+        ) : null}
         {error && (
-          <CampusGearText size={14} style={{ color: theme.error, marginBottom: 12 }}>{error}</CampusGearText>
+          <CampusGearText size={14} accessibilityLiveRegion="polite" style={{ color: theme.error, marginBottom: 12 }}>{error}</CampusGearText>
         )}
 
-        {/* ── Phase H: Connect credentials ── */}
+        {/* ── Connect credentials ── */}
         <CampusGearCard style={{ marginBottom: 16 }}>
           <CampusGearText size={16} weight="600" style={{ marginBottom: 8 }}>Connect CUIMS credentials</CampusGearText>
           <CampusGearText size={13} color="muted" style={{ marginBottom: 10 }}>
-            Enter your CUIMS user ID and password once. Password is encrypted and stored locally on the server —
-            Idk never shows it back to you. Use CAPTCHA-guided auto-sync below, or paste data manually as a fallback.
+            Connect to change your CUIMS credentials. Removing them keeps your app session and saved snapshots.
           </CampusGearText>
           <CampusGearInput
             value={connectUserId}
-            onChangeText={setConnectUserId}
+            onChangeText={id => { clearChallenge(); updateForm({ id }); }}
+            editable={!busy}
+            autoCapitalize="none"
+            autoCorrect={false}
             placeholder="CUIMS user ID — e.g. 22BCS12345"
             style={{ marginBottom: 8 }}
           />
           <CampusGearInput
             value={password}
-            onChangeText={setPassword}
+            onChangeText={password => updateForm({ password })}
             placeholder="CUIMS password"
             secureTextEntry
+            editable={!busy}
+            autoComplete="off"
             style={{ marginBottom: 8 }}
           />
           <CampusGearCheckboxRow
             checked={stayLoggedIn}
-            onToggle={() => setStayLoggedIn(!stayLoggedIn)}
-            label="Stay logged in (remember credentials)"
+            onToggle={() => !busy && updateForm({ stayLoggedIn: !stayLoggedIn })}
+            label="Remember CUIMS credentials"
+            style={{ marginBottom: 4 }}
+          />
+          <CampusGearText size={13} color="muted" style={{ marginBottom: 8 }}>
+            {stayLoggedIn
+              ? "Connecting saves encrypted credentials on the server for future logins."
+              : "Connecting removes saved credentials and allows one login attempt within five minutes."}
+          </CampusGearText>
+          <CampusGearCheckboxRow
+            checked={consent}
+            onToggle={() => {
+              if (consent) clearChallenge();
+              updateForm({ consent: !consent });
+            }}
+            label="I consent to using CUIMS for sync and to the selected retention when I connect."
             style={{ marginBottom: 10 }}
           />
           <CampusGearButton
-            title={saving ? "Connecting…" : "Connect"}
+            title="Connect"
+            loading={action === "connect"}
+            loadingTitle="Connecting…"
             onPress={handleConnect}
-            disabled={saving}
+            disabled={busy || !consent}
             style={{ marginBottom: 8 }}
           />
           <View style={{ flexDirection: "row", gap: 8, marginTop: 4 }}>
-            <CampusGearButton title="Attempt auto-sync" onPress={handleAttemptSync} disabled={saving} variant="outline" style={{ flex: 1 }} />
-            <CampusGearButton title="Disconnect" onPress={handleDisconnect} disabled={!account || saving} variant="ghost" style={{ flex: 1 }} />
+            <CampusGearButton title="Check sync" onPress={handleAttemptSync} disabled={busy} variant="outline" style={{ flex: 1 }} />
+            <CampusGearButton title="Remove credentials" onPress={handleDisconnect} disabled={busy || (!account && !portalLink)} variant="ghost" style={{ flex: 1 }} />
           </View>
         </CampusGearCard>
 
@@ -419,40 +439,38 @@ export default function PortalFeederScreen() {
         <CampusGearCard style={{ marginBottom: 16 }}>
           <CampusGearText size={16} weight="600" style={{ marginBottom: 6 }}>Why manual paste?</CampusGearText>
           <CampusGearText size={14} color="muted">
-            CUIMS protects its login with a CAPTCHA. Use CAPTCHA auto-sync below to pull attendance and marks
-            automatically, or copy what matters once a week — attendance, marks, timetable or results — and
-            paste it here. Idk stores it as a snapshot you can look back on.
+            {status || "CUIMS login requires a CAPTCHA."} You can also save attendance, marks, timetables or results without linking credentials.
           </CampusGearText>
         </CampusGearCard>
 
-        {/* ── Phase H: CAPTCHA auto-sync ── */}
+        {/* ── Manual CAPTCHA sync ── */}
         <CampusGearCard featured style={{ marginBottom: 16 }}>
           <CampusGearText size={16} weight="600" style={{ marginBottom: 6 }}>
-            CAPTCHA auto-sync
+            Sync with CUIMS
           </CampusGearText>
           <CampusGearText size={13} color="muted" style={{ marginBottom: 10 }}>
-            Fetch a fresh CAPTCHA image from CUIMS, enter the code shown, and Idk will log in and
-            scrape your attendance/marks for you. You only need to enter your CUIMS user ID once
-            (above) — the password is retrieved from your stored encrypted credentials.
+            {linkedId ? `Linked ID: ${linkedId}. ` : ""}Enter the code yourself. Each image works for one submission only.
           </CampusGearText>
 
           <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
             <CampusGearButton
-              title={saving ? "Fetching…" : "Get CAPTCHA image"}
+              title="Get CAPTCHA image"
+              loading={action === "fetch"}
+              loadingTitle="Fetching…"
               onPress={handleFetchCaptcha}
-              disabled={saving || syncingCaptcha}
+              disabled={!canFetch}
               variant="outline"
               style={{ flex: 1 }}
             />
             <CampusGearButton
               title="Refresh"
               onPress={handleFetchCaptcha}
-              disabled={saving || syncingCaptcha}
+              disabled={!canFetch || !challenge}
               variant="ghost"
             />
           </View>
 
-          {captchaImage ? (
+          {challenge ? (
             <>
               <View
                 style={{
@@ -476,7 +494,7 @@ export default function PortalFeederScreen() {
                   }}
                 >
                   <Image
-                    source={{ uri: captchaImage }}
+                    source={{ uri: challenge.captcha_image }}
                     style={{ width: 150, height: 60 }}
                     accessibilityLabel="CAPTCHA challenge image"
                   />
@@ -486,18 +504,25 @@ export default function PortalFeederScreen() {
                 value={captchaAnswer}
                 onChangeText={setCaptchaAnswer}
                 placeholder="Enter the CAPTCHA code"
+                autoCorrect={false}
+                autoCapitalize="none"
+                autoComplete="off"
+                maxLength={64}
                 style={{ marginBottom: 8 }}
               />
               <CampusGearButton
-                title={syncingCaptcha ? "Syncing…" : "Sync via CAPTCHA"}
+                title="Sync via CAPTCHA"
                 onPress={handleSyncCaptcha}
-                disabled={syncingCaptcha || !captchaAnswer.trim()}
+                disabled={!canFetch || !captchaAnswer.trim()}
                 style={{ marginTop: 4 }}
               />
             </>
           ) : (
             <CampusGearText size={13} color="muted" style={{ marginBottom: 8 }}>
-              Tap "Get CAPTCHA image" to start.
+              {action === "sync" ? "Syncing…"
+                : unavailable || !linkedId ? "Reconnect CUIMS to request an image."
+                : !consent ? "Confirm consent above to request an image."
+                : "Tap Get CAPTCHA image to start."}
             </CampusGearText>
           )}
         </CampusGearCard>
@@ -526,7 +551,7 @@ export default function PortalFeederScreen() {
             multiline
             style={{ minHeight: 90, marginBottom: 8 }}
           />
-          <CampusGearButton title={saving ? "Importing…" : "Import"} onPress={handleImport} disabled={saving} style={{ marginTop: 4 }} />
+          <CampusGearButton title={action === "import" ? "Importing…" : "Import"} onPress={handleImport} disabled={busy} style={{ marginTop: 4 }} />
         </CampusGearCard>
 
         {/* ── Portal account ── */}
@@ -575,7 +600,7 @@ export default function PortalFeederScreen() {
                 </CampusGearText>
               ) : null}
               <CampusGearText size={12} color="muted" style={{ marginTop: 6 }}>
-                Tip: Sync once a week via CAPTCHA auto-sync or paste import to keep GapMap and Opportunity Radar fresh.
+                Sync with a CAPTCHA or paste updated data to keep GapMap and Opportunity Radar current.
               </CampusGearText>
             </>
           ) : (
@@ -590,9 +615,14 @@ export default function PortalFeederScreen() {
           <CampusGearText size={16} weight="600" style={{ marginBottom: 8 }}>New snapshot</CampusGearText>
           <CampusGearInput
             value={portalUserId}
-            onChangeText={setPortalUserId}
+            onChangeText={id => { clearChallenge(); setPortalUserId(id); }}
+            editable={!busy}
+            autoCapitalize="none"
             placeholder="Portal user ID (optional) — e.g. 22BCS12345"
           />
+          {portalUserId.trim() && linkedId && portalUserId.trim() !== linkedId ? (
+            <CampusGearText size={13} color="muted">Saving a different ID can remove your linked credentials.</CampusGearText>
+          ) : null}
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
             {SNAPSHOT_TYPES.map((t) => (
@@ -681,9 +711,9 @@ export default function PortalFeederScreen() {
           )}
 
           <CampusGearButton
-            title={saving ? "Saving…" : "Save snapshot"}
+            title={action === "save" ? "Saving…" : "Save snapshot"}
             onPress={save}
-            disabled={saving}
+            disabled={busy}
             style={{ marginTop: 4 }}
           />
         </CampusGearCard>
