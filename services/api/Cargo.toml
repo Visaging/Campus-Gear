@@ -30,8 +30,6 @@ once_cell = { workspace = true }
 regex-lite = { workspace = true }
 scraper = { workspace = true }
 pdf-extract = { workspace = true }
-image = { workspace = true }
-ocrs = { workspace = true }
 rten = { workspace = true }
 
 [dev-dependencies]
