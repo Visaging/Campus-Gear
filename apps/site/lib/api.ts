@@ -109,6 +109,8 @@ export type PortalConnectResult = {
 };
 
 export type PortalStatus = {
+  account?: PortalAccount | null;
+  verification?: "saved" | "temporary" | "reconnect";
   connected?: boolean;
   portal_user_id?: string;
   adapter?: string;

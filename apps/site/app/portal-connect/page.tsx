@@ -56,14 +56,9 @@ export default function PortalConnectPage() {
             <>
               <h1>Connect your college portal</h1>
               <p className="auth-sub">
-                Sign in to Campus Gear first. To sync attendance and marks, complete the CUIMS CAPTCHA next.
+                Enter your CUIMS details. The CAPTCHA will appear on the next screen.
               </p>
               <PortalConnectForm fullWidth onConnected={() => router.push("/portal")} />
-              <p className="auth-forgot">
-                <a href="https://uims.cuchd.in/uims/" target="_blank" rel="noreferrer noopener">
-                  Forgot your CUIMS password?
-                </a>
-              </p>
             </>
           )}
         </div>

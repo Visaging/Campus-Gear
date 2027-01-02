@@ -168,6 +168,13 @@ def _diff(snapshots):
     return f'{change} since previous sync ({count} total).'
 
 
+def account_status(uid):
+    # Return only the presence of credentials, never the stored value or any snapshots.
+    return fetch_one(f'''SELECT id, portal_name, portal_user_id, sync_status, last_sync_at,
+                                COALESCE(encrypted_creds, '') <> '' AS has_saved
+                         FROM portal_accounts WHERE id = {_FIRST}''', [uid])
+
+
 def snapshot(uid):
     account = fetch_one(f'''SELECT id, portal_name, portal_user_id, sync_status, last_sync_at
                             FROM portal_accounts WHERE id = {_FIRST}''', [uid])

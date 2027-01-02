@@ -18,7 +18,6 @@ export default function PortalConnectForm({
   const [password, setPassword] = useState("");
   const [consent, setConsent] = useState(false);
   const [retainCredentials, setRetainCredentials] = useState(false);
-  const [staySignedIn, setStaySignedIn] = useState(persistent);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +40,7 @@ export default function PortalConnectForm({
         portal_user_id: id, password, consent, stay_logged_in: retainCredentials,
       });
       setPassword("");
-      setToken(result.access_token, staySignedIn);
+      setToken(result.access_token, persistent);
       onConnected(result.access_token, id);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not connect. Please try again.");
@@ -69,15 +68,11 @@ export default function PortalConnectForm({
       </div>
       <label className="checkbox-row">
         <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} required disabled={busy} />
-        <span>I agree to let Campus Gear use my CUIMS credentials to sign in and connect my portal.</span>
+        <span>I agree to let Campus Gear sign in to CUIMS and store the academic records I sync.</span>
       </label>
       <label className="checkbox-row">
         <input type="checkbox" checked={retainCredentials} onChange={(e) => setRetainCredentials(e.target.checked)} disabled={busy} />
         <span>Save my encrypted CUIMS credentials on the server for future syncs.</span>
-      </label>
-      <label className="checkbox-row">
-        <input type="checkbox" checked={staySignedIn} onChange={(e) => setStaySignedIn(e.target.checked)} disabled={busy} />
-        <span>Stay signed in to Campus Gear on this browser after closing this tab.</span>
       </label>
       <p className="step-note">
         Without saving, CUIMS credentials are temporary. Reconnect after one attempt or five minutes.

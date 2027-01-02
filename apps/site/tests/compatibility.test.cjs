@@ -258,30 +258,24 @@ test('denied CAPTCHA consent never sends an answer; legacy success cannot overri
   assert.equal(api.portalSyncSucceeded({ sync_status: 'ok' }), true);
 });
 
-test('both connect screens use separate opt-ins for consent, CUIMS retention and the app session', () => {
+test('connect and reconnect require consent and offer only optional credential saving', () => {
   const Form = require('../app/components/PortalConnectForm').default;
-  const initial = render(Form, { onConnected() {} });
-  assert.equal(initial.match(/type="checkbox"/g)?.length, 3);
-  assert.doesNotMatch(initial, /\schecked=/);
-  assert.match(initial, /I agree.*CUIMS/i);
-  assert.match(initial, /encrypted.*server/i);
-  assert.match(initial, /signed in to Campus Gear/i);
-  const reconnect = render(Form, { onConnected() {}, initialUserId: 'ABC1', persistent: true });
-  assert.match(reconnect, /ABC1/);
-  assert.equal(reconnect.match(/\schecked=/g)?.length, 1);
+  for (const persistent of [false, true]) {
+    const html = render(Form, { onConnected() {}, persistent });
+    const boxes = html.match(/<input type="checkbox"[^>]*>/g);
+    assert.equal(boxes.length, 2);
+    assert.match(boxes[0], /required/);
+    assert.doesNotMatch(boxes[1], /required/);
+    assert.doesNotMatch(html, /\schecked=|stay signed in/i);
+    assert.match(html, /I agree.*CUIMS.*store/i);
+    assert.match(html, /encrypted.*server/i);
+    assert.match(html, /<button type="submit"[^>]*disabled/);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(root, 'app/portal-connect/page.tsx'), 'utf8'), /forgot/i);
 });
 
-test('the manual verification screen starts idle and offers credential re-entry without disconnecting', () => {
-  const Verification = require('../app/components/PortalVerification').default;
-  const html = render(Verification, { token: 'fixture', onReconnect() {}, onSynced() {} });
-  assert.match(html, /Load CAPTCHA/);
-  assert.match(html, /Reconnect CUIMS/);
-  assert.doesNotMatch(html, /spinner|captcha-answer|Records synced|fixture/);
-});
-
-// Run the portal page's own effects and button handlers without mounting Next or its children.
-function portalPage(t) {
-  const Page = require('../app/portal/page').default;
+// Run the component's own effects and button handlers without mounting Next or its children.
+function portalView(t, Component, props = {}) {
   const slots = [];
   let cursor;
   t.mock.method(React, 'useState', initial => {
@@ -289,6 +283,7 @@ function portalPage(t) {
     if (!(i in slots)) slots[i] = initial;
     return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
   });
+  t.mock.method(React, 'useRef', value => slots[cursor++] ??= { current: value });
   t.mock.method(React, 'useEffect', (fn, deps) => {
     const i = cursor++;
     if (slots[i] && deps.every((d, j) => d === slots[i].deps[j])) return;
@@ -297,30 +292,132 @@ function portalPage(t) {
   });
   return () => {
     cursor = 0;
-    const buttons = [];
+    const nodes = [];
     function visit(node) {
       if (Array.isArray(node)) return node.forEach(visit);
-      if (node?.type === 'button') buttons.push(node.props);
-      if (node?.props) visit(node.props.children);
+      if (!node?.props) return;
+      nodes.push(node);
+      visit(node.props.children);
     }
-    visit(Page());
-    return buttons.find(p => p.children === 'Disconnect');
+    visit(Component(props));
+    return (type, label) => nodes.find(n => n.type === type && (!label ||
+      (type === 'input' ? n.props.type : n.props.children) === label))?.props;
   };
 }
 
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const Verification = require('../app/components/PortalVerification').default;
+const image = { captcha_image: 'data:image/png;base64,QUJD', captcha_nonce: 'first' };
+
+test('one automatic image, explicit refresh and manual submission without another checkbox', async t => {
+  const calls = replies([image], [{ ...image, captcha_nonce: 'fresh' }], [{ sync_status: 'synced' }]);
+  const onSynced = t.mock.fn();
+  const view = portalView(t, Verification, { token: 'sample', onReconnect() {}, onSynced, saved: true });
+  assert.equal(view()('button', 'Load CAPTCHA'), undefined);
+  await tick();
+  assert.equal(view()('img').src, image.captcha_image);
+  assert.ok(view()('button', 'Reconnect CUIMS'));
+  assert.equal(view()('input', 'checkbox'), undefined);
+  assert.equal(view()('button', 'Sync records').disabled, true);
+  await view()('button', 'Refresh image').onClick();
+  assert.equal(view()('input').id, 'captcha-answer');
+  view()('input').onChange({ target: { value: ' abc ' } });
+  assert.equal(view()('button', 'Sync records').disabled, false);
+  assert.deepEqual(calls.map(c => c.path), ['/portal/captcha', '/portal/captcha']);
+  await view()('form').onSubmit({ preventDefault() {} });
+  assert.deepEqual(calls[2].body, { captcha_nonce: 'fresh', captcha_answer: 'abc', consent: true });
+  assert.equal(onSynced.mock.callCount(), 1);
+  assert.equal(view()('form'), undefined);
+  await tick();
+  assert.equal(calls.length, 3);
+});
+
+test('failed automatic image does not loop and reconnect remains available', async t => {
+  const calls = replies([{ error: 'Connect your CUIMS credentials first.' }, 400]);
+  const view = portalView(t, Verification, { token: 'sample', onReconnect() {}, onSynced() {} });
+  view();
+  await tick();
+  assert.ok(view()('button', 'Reconnect CUIMS'));
+  assert.equal(view()('form'), undefined);
+  await tick();
+  assert.equal(calls.length, 1);
+});
+
+test('a rejected one-use attempt offers reconnect without requesting another image', async t => {
+  const calls = replies([image], [{ sync_status: 'captcha_required' }]);
+  const onSynced = t.mock.fn();
+  const view = portalView(t, Verification, { token: 'sample', saved: false, onReconnect() {}, onSynced });
+  view();
+  await tick();
+  view()('input').onChange({ target: { value: 'test' } });
+  await view()('form').onSubmit({ preventDefault() {} });
+  assert.equal(view()('button', 'Refresh image'), undefined);
+  assert.equal(view()('button', 'Retry image'), undefined);
+  assert.ok(view()('button', 'Reconnect CUIMS'));
+  assert.equal(view()('form'), undefined);
+  assert.equal(onSynced.mock.callCount(), 0);
+  await tick();
+  assert.equal(calls.length, 2);
+});
+
+test('saved credentials allow explicit image recovery, without retries on re-enable', async t => {
+  const calls = replies([{ error: 'Unavailable' }, 502], [image]);
+  const props = { token: 'sample', saved: true, disabled: true, onReconnect() {}, onSynced() {} };
+  const view = portalView(t, Verification, props);
+  view();
+  await tick();
+  assert.equal(calls.length, 0);
+  props.disabled = false;
+  view();
+  await tick();
+  props.disabled = true;
+  view();
+  props.disabled = false;
+  view();
+  await tick();
+  assert.equal(calls.length, 1);
+  await view()('button', 'Retry image').onClick();
+  assert.equal(view()('img').src, image.captcha_image);
+  assert.equal(calls.length, 2);
+});
+
+test('an old image cannot replace the challenge of a new account', async t => {
+  const old = Promise.withResolvers();
+  global.fetch = () => old.promise;
+  const props = { token: 'old', saved: true, onReconnect() {}, onSynced() {} };
+  const view = portalView(t, Verification, props);
+  view();
+  await tick();
+  const calls = replies([image]);
+  props.token = 'current';
+  view();
+  await tick();
+  old.resolve(Response.json({ ...image, captcha_image: 'old-image' }));
+  await tick();
+  assert.equal(view()('img').src, image.captcha_image);
+  assert.deepEqual(calls.map(c => c.auth), ['Bearer current']);
+});
+
 for (const persistent of [false, true]) {
-  test(`portal disconnect refreshes records without signing out (persistent=${persistent})`, async t => {
+  test(`portal shows account only and disconnect stops verification (persistent=${persistent})`, async t => {
     api.setToken('student', persistent);
-    const calls = replies([{ snapshots: [] }], [{ cleared: true }], [{ snapshots: [] }]);
-    const page = portalPage(t);
+    const account = { portal_user_id: 'ABC1', sync_status: 'manual' };
+    const calls = replies([{ account, verification: 'saved' }], [{ cleared: true }],
+      [{ account: { ...account, sync_status: 'idle' }, verification: 'reconnect' }]);
+    const page = portalView(t, require('../app/portal/page').default);
     page();
-    page();
-    await new Promise(resolve => setImmediate(resolve));
-    await page().onClick();
+    assert.equal(page()(Verification), undefined);
+    await tick();
+    assert.ok(page()(Verification));
+    assert.equal(page()('h2', 'Academic records'), undefined);
+    await page()('button', 'Disconnect').onClick();
+    assert.equal(page()(Verification), undefined);
+    await tick();
+    assert.equal(page()(Verification), undefined);
+    assert.ok(page()('button', 'Reconnect CUIMS'));
     assert.equal(api.getToken(), 'student');
     assert.equal(api.isPersistentSession(), persistent);
-    assert.ok(page());
-    assert.deepEqual(calls.map(c => c.path), ['/portal/snapshot', '/portal/disconnect', '/portal/snapshot']);
+    assert.deepEqual(calls.map(c => c.path), ['/portal/status', '/portal/disconnect', '/portal/status']);
     assert.ok(calls.every(c => c.auth === 'Bearer student'));
   });
 }

@@ -115,6 +115,25 @@ def manual_sync(uid, kind, payload, name, portal_id):
         return result
 
 
+def status(uid: str):
+    with _writer(uid):
+        account = store.account_status(uid)
+        if not account:
+            return None, 'reconnect'
+        account_id = account.pop('id')
+        saved = account.pop('has_saved')
+        portal_id = account['portal_user_id']
+        if not portal_id:
+            return account, 'reconnect'
+        if saved:
+            return account, 'saved'
+        with _lock:
+            current = _live(uid)
+            if current and current.sealed and current.link == store.Link(uid, account_id, portal_id, ''):
+                return account, 'temporary'
+        return account, 'reconnect'
+
+
 def stage(uid: str):
     with _writer(uid):
         link = store.linked_account(uid)

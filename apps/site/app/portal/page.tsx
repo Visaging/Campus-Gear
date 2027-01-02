@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import Logo from "../components/Logo";
 import PortalConnectForm from "../components/PortalConnectForm";
-import { PortalSnapshotList } from "../components/PortalRecords";
 import PortalVerification from "../components/PortalVerification";
 import ThemeToggle from "../components/ThemeToggle";
 import { MODULES, moduleHref } from "@/lib/modules";
@@ -12,12 +11,12 @@ import {
   ApiError,
   clearToken,
   displayPortalId,
-  getPortalSnapshot,
   getToken,
   isPersistentSession,
   portalDisconnect,
+  portalStatus,
   portalSyncSucceeded,
-  type PortalSnapshotResponse,
+  type PortalStatus,
 } from "@/lib/api";
 
 type Phase = "loading" | "locked" | "connect" | "open";
@@ -59,18 +58,17 @@ export default function PortalPage() {
   const [phase, setPhase] = useState<Phase>("loading");
   const [token, setTokenState] = useState<string | null>(null);
   const [userId, setUserId] = useState("");
-  const [snapshot, setSnapshot] = useState<PortalSnapshotResponse | null>(null);
+  const [status, setStatus] = useState<PortalStatus | null>(null);
   const [revision, setRevision] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [verifying, setVerifying] = useState(false);
-  const [verificationKey, setVerificationKey] = useState(0);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState<string | null>(null);
 
   function openSession(nextToken: string | null, id = "") {
     setTokenState(nextToken);
     setUserId(id);
-    setSnapshot(null);
+    setStatus(null);
     setLoadError(false);
     setDisconnectError(null);
     setPhase(nextToken ? "open" : "locked");
@@ -80,13 +78,13 @@ export default function PortalPage() {
     openSession(getToken());
   }, []);
 
-  // The authenticated snapshot contains the linked CUIMS identity and records.
+  // A Campus Gear session can outlive both saved and one-use CUIMS credentials.
   useEffect(() => {
     if (phase !== "open" || !token) return;
     let cancelled = false;
     setLoadError(false);
-    getPortalSnapshot(token).then((data) => {
-      if (!cancelled) setSnapshot(data);
+    portalStatus(token).then((data) => {
+      if (!cancelled) setStatus(data);
     }).catch((err) => {
       if (cancelled) return;
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -99,9 +97,9 @@ export default function PortalPage() {
     return () => { cancelled = true; };
   }, [phase, revision, token]);
 
-  const account = snapshot?.account;
+  const account = status?.account;
   const effectiveUserId = displayPortalId(account?.portal_user_id || userId);
-  const snapshots = snapshot?.snapshots ?? [];
+  const canVerify = !!account && (status?.verification === "saved" || status?.verification === "temporary");
   const refreshAccount = () => setRevision((n) => n + 1);
 
   async function handleDisconnect() {
@@ -111,7 +109,7 @@ export default function PortalPage() {
     try {
       await portalDisconnect(token);
       // Disconnect invalidates the staged CAPTCHA, not the Campus Gear session.
-      setVerificationKey((n) => n + 1);
+      setStatus(null);
       refreshAccount();
     } catch (err) {
       setDisconnectError(err instanceof ApiError ? err.message : "Could not disconnect CUIMS. Please retry.");
@@ -166,10 +164,11 @@ export default function PortalPage() {
           </section>
         )}
 
-        {phase === "open" && token && (
+        {phase === "open" && token && canVerify && (
           <PortalVerification
-            key={verificationKey}
+            key={effectiveUserId}
             token={token}
+            saved={status?.verification === "saved"}
             disabled={disconnecting}
             onBusyChange={setVerifying}
             onReconnect={() => setPhase("connect")}
@@ -177,13 +176,12 @@ export default function PortalPage() {
           />
         )}
 
-        {/* Step 4 — your portal account */}
         {phase === "open" && (
           <section className="step-card step-fade" aria-labelledby="step4-label">
             <p className="step-label" id="step4-label">
-              STEP 4 · Your Portal Account
+              {canVerify && "STEP 4 · "}Your Portal Account
             </p>
-            {snapshot ? (
+            {account ? (
               <dl className="account-grid">
                 <div className="account-row">
                   <dt>Portal name</dt>
@@ -199,47 +197,42 @@ export default function PortalPage() {
                 </div>
                 <div className="account-row">
                   <dt>Last synced at</dt>
-                  <dd>{formatWhen(account?.last_sync_at ?? null)}</dd>
+                  <dd>{formatWhen(account.last_sync_at)}</dd>
                 </div>
               </dl>
-            ) : !loadError && <p className="step-note" role="status">Loading account and records…</p>}
+            ) : !status && !loadError && <p className="step-note" role="status">Loading account…</p>}
+            {status && !canVerify && (
+              <p className="step-note" role="status">
+                {account && portalSyncSucceeded({ sync_status: account.sync_status }) && "Records synced. "}
+                Reconnect CUIMS to start a new sync.
+              </p>
+            )}
             {loadError && (
-              <p className="error-text" role="alert">Could not load the latest account details and records.</p>
+              <p className="error-text" role="alert">Could not load your account details.</p>
             )}
             {disconnectError && <p className="error-text" role="alert">{disconnectError}</p>}
             <div className="step-actions">
               {loadError && (
                 <button type="button" className="btn-outline" onClick={refreshAccount} disabled={disconnecting || verifying}>
-                  Retry loading records
+                  Retry loading account
                 </button>
               )}
-              <button
-                type="button"
-                className="btn-outline"
-                onClick={handleDisconnect}
-                disabled={disconnecting || verifying}
-              >
-                {disconnecting ? (
-                  <>
-                    <span className="spinner" aria-hidden="true" />
-                    Disconnecting…
-                  </>
-                ) : (
-                  "Disconnect"
-                )}
-              </button>
+              {status && !canVerify && (
+                <button type="button" className="btn-primary" onClick={() => setPhase("connect")}>
+                  Reconnect CUIMS
+                </button>
+              )}
+              {canVerify && (
+                <button type="button" className="btn-outline" onClick={handleDisconnect} disabled={disconnecting || verifying}>
+                  {disconnecting ? (
+                    <>
+                      <span className="spinner" aria-hidden="true" />
+                      Disconnecting…
+                    </>
+                  ) : "Disconnect"}
+                </button>
+              )}
             </div>
-          </section>
-        )}
-
-        {phase === "open" && snapshot && (
-          <section className="step-card step-fade" aria-labelledby="portal-records-title">
-            <h2 className="step-label" id="portal-records-title">Academic records</h2>
-            {snapshots.length ? (
-              <PortalSnapshotList snapshots={snapshots} />
-            ) : (
-              <p className="step-note">No records yet. Complete CUIMS verification to sync attendance and marks.</p>
-            )}
           </section>
         )}
 

@@ -38,9 +38,9 @@ export default function PrivacyPage() {
                 content you create.
               </li>
               <li>
-                <strong>Session token</strong> — Campus Gear keeps your sign-in token in this tab
-                unless you choose to stay signed in across browser visits. That choice is separate
-                from saving your CUIMS credentials.
+                <strong>Session token</strong> — a new portal sign-in lasts for this tab.
+                Reconnecting keeps your existing Campus Gear session settings. Saving your CUIMS
+                credentials does not extend your browser session.
               </li>
             </ul>
           </section>

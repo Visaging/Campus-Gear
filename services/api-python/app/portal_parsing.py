@@ -97,13 +97,18 @@ def parse_pasted(kind, raw_text):
 
 
 def report_meta(html):
-    report = re.search(r'''getReport\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*['"]?([\w-]+))?''', html, re.I)
+    # Prefer a complete pair over earlier one-argument calls. Never read a
+    # prefix of a quoted term or the function name in CurrentSession(...).
+    report_id = r'''\bgetReport\s*\(\s*['"]([^'"\r\n]+)['"]'''
+    term = r'''(?:['"]([^'"\r\n]+)['"]|([\w-]+))\s*\)'''
+    pair = re.search(report_id + r'\s*,\s*' + term, html, re.I)
+    if pair:
+        return pair[1], pair[2] or pair[3]
+    report = re.search(report_id, html, re.I)
     if not report:
         return '', ''
-    if report[2]:
-        return report[1], report[2]
-    session = re.search(r'''CurrentSession\s*\(\s*['"]?([\w-]+)''', html, re.I)
-    return report[1], session[1] if session else ''
+    session = re.search(r'\bCurrentSession\s*\(\s*' + term, html, re.I)
+    return report[1], (session[1] or session[2]) if session else ''
 
 
 def report_rows(body, *, strict=False):
@@ -309,12 +314,16 @@ def _tables(tables):
     return courses, education
 
 
+class DashboardIdentityMismatch(ValueError):
+    """The dashboard does not belong to the connected student."""
+
+
 def _dashboard_page(html, expected_id):
     doc = _DashboardHTML()
     doc.feed(html)
     doc.close()
     if doc.uid and expected_id and doc.uid.casefold() != expected_id.casefold():
-        raise ValueError('Unexpected dashboard identity')
+        raise DashboardIdentityMismatch('Unexpected dashboard identity')
     return doc
 
 

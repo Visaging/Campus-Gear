@@ -1,10 +1,11 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, portalCaptcha, portalSyncCaptcha, portalSyncSucceeded, type CaptchaImage } from "@/lib/api";
 
 interface PortalVerificationProps {
   token: string;
+  saved: boolean;
   onReconnect: () => void;
   onSynced: () => void;
   onBusyChange?: (busy: boolean) => void;
@@ -12,66 +13,92 @@ interface PortalVerificationProps {
 }
 
 export default function PortalVerification({
-  token, onReconnect, onSynced, onBusyChange, disabled,
+  token, saved, onReconnect, onSynced, onBusyChange, disabled,
 }: PortalVerificationProps) {
   const [captcha, setCaptcha] = useState<CaptchaImage | null>(null);
   const [answer, setAnswer] = useState("");
-  const [consent, setConsent] = useState(false);
   const [activity, setActivity] = useState<"loading" | "syncing" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [synced, setSynced] = useState(false);
-  const pending = useRef(false);
+  const pending = useRef<symbol | null>(null);
+  const started = useRef(false);
+
+  useEffect(() => () => {
+    started.current = false;
+    if (pending.current) onBusyChange?.(false);
+    pending.current = null;
+  }, [token, onBusyChange]);
 
   // Both refreshing and submitting invalidate the current single-use challenge.
   function begin(action: "loading" | "syncing") {
-    pending.current = true;
+    const request = Symbol();
+    pending.current = request;
     onBusyChange?.(true);
     setActivity(action);
     setCaptcha(null);
     setAnswer("");
-    setConsent(false);
     setError(null);
     setSynced(false);
+    return request;
   }
 
-  function finish() {
-    pending.current = false;
+  function finish(request: symbol) {
+    if (pending.current !== request) return;
+    pending.current = null;
     setActivity(null);
     onBusyChange?.(false);
   }
 
   async function loadImage() {
     if (pending.current || disabled) return;
-    begin("loading");
+    const request = begin("loading");
     try {
-      setCaptcha(await portalCaptcha(token));
+      const image = await portalCaptcha(token);
+      if (pending.current === request) setCaptcha(image);
     } catch (err) {
+      if (pending.current !== request) return;
       setError(err instanceof ApiError ? err.message : "Could not load the CAPTCHA. Try again.");
     } finally {
-      finish();
+      finish(request);
     }
   }
 
+  useEffect(() => {
+    if (disabled || started.current) return;
+    // Let Strict Mode clean up its first effect before staging a single-use image.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      started.current = true;
+      void loadImage();
+    });
+    return () => { cancelled = true; };
+  }, [token, disabled, loadImage]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!captcha || pending.current || disabled || !consent || !answer.trim()) return;
-    begin("syncing");
+    if (!captcha || pending.current || disabled || !answer.trim()) return;
+    const request = begin("syncing");
     try {
+      // Consent is required when connecting. Only a manual submit starts the sync.
       const result = await portalSyncCaptcha({
-        captcha_nonce: captcha.nonce, captcha_answer: answer.trim(), consent,
+        captcha_nonce: captcha.nonce, captcha_answer: answer.trim(), consent: true,
       }, token);
+      if (pending.current !== request) return;
       if (portalSyncSucceeded(result)) {
         setSynced(true);
         onSynced();
       } else if (result?.sync_status === "captcha_required") {
-        setError("CUIMS could not verify this attempt. Load a fresh CAPTCHA or reconnect CUIMS.");
+        setError(saved ? "CUIMS could not verify this attempt. Try a new image or reconnect."
+          : "CUIMS could not verify this attempt. Reconnect to try again.");
       } else {
         setError(result?.message || "CUIMS did not confirm the sync. Try again.");
       }
     } catch (err) {
+      if (pending.current !== request) return;
       setError(err instanceof ApiError ? err.message : "Could not confirm the sync. Try again.");
     } finally {
-      finish();
+      finish(request);
     }
   }
 
@@ -79,10 +106,10 @@ export default function PortalVerification({
     <>
       <section className="step-card step-card--featured step-fade" aria-labelledby="step2-label">
         <p className="step-label" id="step2-label">STEP 2 · CAPTCHA image</p>
-        <p className="step-note">
-          Load an image and enter the code yourself. If you didn&apos;t save your CUIMS credentials,
-          reconnect after each attempt or when they expire.
-        </p>
+        {!synced && <p className="step-note">
+          The image loads automatically. Enter the code below to sync your records.
+          {!saved && " Reconnect after one attempt or five minutes."}
+        </p>}
         {(captcha || activity === "loading") && (
           <div className="captcha-wrap">
             <div className="captcha-panel">
@@ -99,9 +126,11 @@ export default function PortalVerification({
           </div>
         )}
         <div className="step-actions">
-          <button type="button" className={captcha ? "btn-outline" : "btn-primary"} onClick={loadImage} disabled={disabled || !!activity}>
-            {captcha ? "Refresh image" : "Load CAPTCHA"}
-          </button>
+          {(captcha || (saved && (error || synced))) && (
+            <button type="button" className="btn-outline" onClick={loadImage} disabled={disabled || !!activity}>
+              {captcha ? "Refresh image" : synced ? "Sync again" : "Retry image"}
+            </button>
+          )}
           <button type="button" className="btn-outline" onClick={onReconnect} disabled={disabled || !!activity}>
             Reconnect CUIMS
           </button>
@@ -129,12 +158,8 @@ export default function PortalVerification({
                 required disabled={disabled}
               />
             </div>
-            <label className="checkbox-row">
-              <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} required disabled={disabled} />
-              <span>I agree to let Campus Gear fetch and store my CUIMS academic records.</span>
-            </label>
             <div className="step-actions">
-              <button type="submit" className="btn-primary" disabled={disabled || !consent || !answer.trim()}>
+              <button type="submit" className="btn-primary" disabled={disabled || !answer.trim()}>
                 Sync records
               </button>
             </div>

@@ -2,13 +2,15 @@
 from base64 import b64encode
 from dataclasses import dataclass
 from html.parser import HTMLParser
+import logging
 from urllib.parse import urljoin, urlsplit
 
 import requests
 from fastapi import HTTPException
 
-from .portal_parsing import dashboard, report_meta, report_rows
+from .portal_parsing import DashboardIdentityMismatch, dashboard, report_meta, report_rows
 
+_log = logging.getLogger(__name__)
 _ORIGIN = 'https://students.cuchd.in'
 _LOGIN = _ORIGIN + '/Login.aspx'
 _LANDING = '/LandingPage.aspx'
@@ -16,26 +18,28 @@ _ATTENDANCE = '/frmStudentCourseWiseAttendanceSummary.aspx'
 _SUMMARY = _ORIGIN + _ATTENDANCE + '?type=etgkYfqBdH1fSfc255iYGw=='
 
 
-def _invalid_response():
+def _invalid_response(stage='captcha', reason='unexpected_page'):
+    # Only fixed categories and numeric HTTP status codes. Never log URLs, bodies or exceptions.
+    _log.warning('cuims_response_failed stage=%s reason=%s', stage, reason)
     return HTTPException(502, 'CUIMS returned an unexpected response. Please try again.')
 
 
-def _resolve(base, target):
+def _resolve(base, target, stage='captcha'):
     try:
         if not target or '\\' in target or any(ord(c) < 32 for c in target):
-            raise _invalid_response()
+            raise _invalid_response(stage, 'invalid_target')
         url = urljoin(base, target)
         parts = urlsplit(url)
         if parts.scheme != 'https' or parts.netloc != 'students.cuchd.in':
-            raise _invalid_response()
+            raise _invalid_response(stage, 'invalid_target')
         return url
     except ValueError:
-        raise _invalid_response() from None
+        raise _invalid_response(stage, 'invalid_target') from None
 
 
-def _request(session, url, *, referer=None, form=None, data=None, limit=4_000_000):
+def _request(session, url, *, stage='captcha', referer=None, form=None, data=None, limit=4_000_000):
     """Check each hop before sending it. Never replay a POST body on a redirect."""
-    url = _resolve(_ORIGIN, url)
+    url = _resolve(_ORIGIN, url, stage)
     try:
         for _ in range(5):
             post = form is not None or data is not None
@@ -49,22 +53,23 @@ def _request(session, url, *, referer=None, form=None, data=None, limit=4_000_00
                 status = response.status_code
                 if status in (301, 302, 303, 307, 308):
                     if post and status in (307, 308):
-                        raise _invalid_response()
-                    url = _resolve(url, response.headers.get('Location'))
+                        raise _invalid_response(stage, 'post_redirect')
+                    url = _resolve(url, response.headers.get('Location'), stage)
                     form = data = None
                     continue
                 if not 200 <= status < 300:
-                    raise _invalid_response()
+                    raise _invalid_response(stage, f'http_{status}')
                 content = bytearray()
                 for chunk in response.iter_content(64 * 1024):
                     if len(content) + len(chunk) > limit:
-                        raise _invalid_response()
+                        raise _invalid_response(stage, 'oversize')
                     content.extend(chunk)
                 return url, bytes(content)
     except (requests.RequestException, ValueError, OSError):
         # Requests errors can contain a URL with private query parameters.
+        _log.warning('cuims_response_failed stage=%s reason=transport', stage)
         raise HTTPException(502, 'Could not reach CUIMS. Please try again.') from None
-    raise _invalid_response()
+    raise _invalid_response(stage, 'redirect_limit')
 
 
 class _LoginForm(HTMLParser):
@@ -142,30 +147,33 @@ def _on_login(html):
 
 def _dashboard(session, landing_url, landing_html, portal_id):
     init_url = _ORIGIN + _LANDING + '/ShowLandingPage'
-    final, _ = _request(session, init_url, referer=landing_url, data={})
+    final, _ = _request(session, init_url, stage='initialization', referer=landing_url, data={})
     if final != init_url:
-        raise _invalid_response()
-    page_url, page = _request(session, _SUMMARY, referer=landing_url)
+        raise _invalid_response('initialization')
+    page_url, page = _request(session, _SUMMARY, stage='summary', referer=landing_url)
     html = page.decode('utf-8', errors='replace')
     if urlsplit(page_url).path.lower() != _ATTENDANCE.lower() or _on_login(html):
-        raise _invalid_response()
+        raise _invalid_response('summary')
     report_id, term = report_meta(html)
     rows = []
     if report_id and term:
         report_url = _ORIGIN + _ATTENDANCE + '/GetReport'
-        final, body = _request(session, report_url, referer=page_url, data={'UID': report_id, 'Session': term})
+        final, body = _request(session, report_url, stage='report', referer=page_url,
+                               data={'UID': report_id, 'Session': term})
         if final != report_url:
-            raise _invalid_response()
+            raise _invalid_response('report')
         try:
             rows = report_rows(body.decode('utf-8-sig'), strict=True)
         except ValueError:
-            raise _invalid_response() from None
+            raise _invalid_response('report', 'invalid_format') from None
     try:
         result, avatar = dashboard(html, rows, portal_id, landing_html)
+    except DashboardIdentityMismatch:
+        raise _invalid_response('dashboard', 'identity_mismatch') from None
     except ValueError:
-        raise _invalid_response() from None
+        raise _invalid_response('dashboard', 'invalid_rows') from None
     if not result['records'] and not (report_id and term):
-        raise _invalid_response()
+        raise _invalid_response('summary', 'unconfirmed')
     return result, avatar
 
 
@@ -174,11 +182,11 @@ def submit(challenge: Challenge, portal_id: str, password: str, answer: str):
     form = {'__EVENTTARGET': '', '__EVENTARGUMENT': '', '__VIEWSTATEGENERATOR': '',
             'hfcurrentbackground': '', 'hfdata': '', **challenge.fields,
             'txtLoginPassword': password, 'txtcaptcha': answer, 'btnLogin': 'LOGIN'}
-    url, page = _request(challenge.session, challenge.action, referer=challenge.referer, form=form)
+    url, page = _request(challenge.session, challenge.action, stage='login', referer=challenge.referer, form=form)
     html = page.decode('utf-8', errors='replace')
     path = urlsplit(url).path.lower()
     if path == '/login.aspx' or _on_login(html):
         return None
     if path != _LANDING.lower():
-        raise _invalid_response()
+        raise _invalid_response('login')
     return _dashboard(challenge.session, url, html, portal_id)

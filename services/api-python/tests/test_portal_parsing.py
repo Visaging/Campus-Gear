@@ -32,6 +32,8 @@ class ParserTests(unittest.TestCase):
     def test_report_metadata_and_wrappers(self):
         self.assertEqual(report_meta("getReport('abc==', 'sess-42')"), ('abc==', 'sess-42'))
         self.assertEqual(report_meta('GetReport("rid-9"); CurrentSession(\'S2\')'), ('rid-9', 'S2'))
+        self.assertEqual(report_meta("getReport('id', CurrentSession('S3'))"), ('id', 'S3'))
+        self.assertEqual(report_meta("getReport('id', 'term/partial')"), ('id', 'term/partial'))
         rows = [{'Code': 'CSE101'}]
         for value in [rows, {'d': json.dumps(rows)}, {'d': {'Result': json.dumps(rows)}}]:
             self.assertEqual(report_rows(json.dumps(value)), rows)

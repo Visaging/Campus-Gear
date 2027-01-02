@@ -60,6 +60,74 @@ class CaptchaTests(ApiCase):
     def submit(self, data, headers=None):
         return self.client.post('/portal/sync-captcha', headers=headers or self.headers, json=data)
 
+    def test_account_status_tracks_available_credentials_without_fetching_records(self):
+        def check(expected):
+            with patch('app.portal_store.records', side_effect=AssertionError('unnecessary history read')):
+                response = self.client.get('/portal/status', headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            status = response.json()
+            self.assertEqual(status['verification'], expected)
+            self.assertNotIn('snapshots', status)
+            self.assertNotIn(self.link['password'], response.text)
+            if status['account']:
+                self.assertEqual(set(status['account']), {'portal_user_id', 'portal_name', 'sync_status', 'last_sync_at'})
+            return status['account']
+
+        self.assertIsNone(check('reconnect'))
+        self.connect(stay_logged_in=False)
+        self.assertEqual(check('temporary')['portal_user_id'], self.link['portal_user_id'])
+        body = self.stage()
+        check('temporary')
+        self.replies.append(CHALLENGE)
+        self.submit(body)
+        check('reconnect')
+        self.connect(stay_logged_in=True)
+        check('saved')
+        self.client.post('/portal/disconnect', headers=self.headers)
+        self.assertEqual(check('reconnect')['sync_status'], 'idle')
+        with patch('app.portal_cuims.monotonic', return_value=10):
+            self.connect(stay_logged_in=False)
+        with patch('app.portal_cuims.monotonic', return_value=310):
+            check('reconnect')
+        self.assertEqual(len(self.calls), 4)
+
+    def test_sync_failures_identify_only_the_failed_step_and_reason(self):
+        self.connect()
+        landing = [(302, '/LandingPage.aspx'), 'private student data']
+        for stage, reason, responses in [
+            ('login', 'http_500', [(500, '')]),
+            ('login', 'unexpected_page', [(302, '/error.html?private=query'), 'private student data']),
+            ('initialization', 'http_503', [*landing, (503, '')]),
+            ('summary', 'unexpected_page', [*landing, '{}', CHALLENGE]),
+            ('summary', 'unconfirmed', [*landing, '{}', 'private student data']),
+            ('report', 'http_500', [*landing, '{}', SUMMARY, (500, '')]),
+            ('report', 'invalid_format', [*landing, '{}', SUMMARY, 'private student data']),
+            ('dashboard', 'identity_mismatch', [*landing, '{}', SUMMARY.replace('26BCS00001', 'other'), '[]']),
+            ('dashboard', 'invalid_rows', [*landing, '{}', SUMMARY, '[{"error":"private"}]']),
+        ]:
+            with self.subTest(stage=stage, reason=reason):
+                body = self.stage()
+                self.replies.extend(responses)
+                with self.assertLogs('app.portal_transport', level='WARNING') as logs:
+                    response = self.submit(body)
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual([r.getMessage() for r in logs.records],
+                                 [f'cuims_response_failed stage={stage} reason={reason}'])
+                for secret in [self.link['portal_user_id'], self.link['password'], *body.values(), 'private']:
+                    self.assertNotIn(secret, response.text)
+                self.assertFalse(self.replies)
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_complete_report_call_takes_priority_over_incomplete_call(self):
+        self.connect()
+        body = self.stage()
+        page = "<script>getReport('placeholder')</script>" + SUMMARY
+        self.replies.extend([(302, '/LandingPage.aspx'), 'Welcome', '{}', page, json.dumps({'d': json.dumps(ROWS)})])
+        response = self.submit(body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['scraped_count'], 1)
+        self.assertEqual(json.loads(self.calls[-1][1].body), {'UID': 'example', 'Session': 'term-1'})
+
     def test_reload_needs_only_human_answer_and_saves_profile(self):
         self.connect(stay_logged_in=True)
         execute('UPDATE users SET branch=? WHERE id=?', ['My branch', self.uid])

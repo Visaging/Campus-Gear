@@ -94,7 +94,8 @@ def snapshot(uid: str = Depends(current_user)):
 
 @router.get('/portal/status')
 def status(uid: str = Depends(current_user)):
-    return {'adapter': 'CUIMS', 'automated': False,
+    account, verification = cuims.status(uid)
+    return {'adapter': 'CUIMS', 'automated': False, 'account': account, 'verification': verification,
             'message': 'CUIMS login requires a CAPTCHA. Enter the displayed code or use manual paste import.'}
 
 

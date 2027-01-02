@@ -1121,23 +1121,6 @@ textarea.input {
   margin-bottom: var(--space-xs);
 }
 
-.auth-forgot {
-  margin: var(--space-md) 0 0;
-  font-size: 13px;
-  text-align: center;
-}
-
-.auth-forgot a {
-  color: var(--muted);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.auth-forgot a:hover,
-.auth-forgot a:focus-visible {
-  color: var(--accent);
-}
-
 /* ── Portal feeder (/portal) ────────────────────────────────────────────── */
 
 .portal-page {
