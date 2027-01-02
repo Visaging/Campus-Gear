@@ -13,6 +13,7 @@ LOGIN = '<input name="__VIEWSTATE" value="one">'
 CHALLENGE = '''<form action="./Login.aspx?step=two%2B&amp;id=x">
 <input name="__VIEWSTATE" value="two"><input name="__VIEWSTATEGENERATOR" value="generator">
 <input name="txtLoginPassword"><img id="imgCaptcha" src="/captcha.jpg"></form>'''
+HOME_WIDGET = '<table><tr><td>Progress</td><td>50%</td><td>1/2</td></tr></table>'
 SUMMARY = '''<script>getReport('example','term-1')</script>
 <div class="user-profile-link"><h6>Sam <small class="uid">26BCS00001</small></h6>
 <img src="data:image/png;base64,QUJD"></div>'''
@@ -94,12 +95,20 @@ class CaptchaTests(ApiCase):
     def test_sync_failures_identify_only_the_failed_step_and_reason(self):
         self.connect()
         landing = [(302, '/LandingPage.aspx'), 'private student data']
+        home = (302, '/StudentHome.aspx')
+        menu = '<table><tr><td>News</td><td>Events</td><td>Links</td></tr></table>'
+        wrong_user = '<div class="user-profile-link"><small class="uid">other</small></div>'
         for stage, reason, responses in [
             ('login', 'http_500', [(500, '')]),
             ('login', 'unexpected_page', [(302, '/error.html?private=query'), 'private student data']),
             ('initialization', 'http_503', [*landing, (503, '')]),
             ('summary', 'unexpected_page', [*landing, '{}', CHALLENGE]),
             ('summary', 'unconfirmed', [*landing, '{}', 'private student data']),
+            ('summary', 'unconfirmed', [home, menu, '<html>Unavailable</html>']),
+            ('summary', 'unconfirmed', [home, HOME_WIDGET, 'Unavailable']),
+            ('summary', 'unconfirmed', [home, 'Welcome', menu]),
+            ('summary', 'unconfirmed', [(302, '/LandingPage.aspx'), menu, '{}', 'Unavailable']),
+            ('dashboard', 'identity_mismatch', [home, wrong_user, SUMMARY, json.dumps(ROWS)]),
             ('report', 'http_500', [*landing, '{}', SUMMARY, (500, '')]),
             ('report', 'invalid_format', [*landing, '{}', SUMMARY, 'private student data']),
             ('dashboard', 'identity_mismatch', [*landing, '{}', SUMMARY.replace('26BCS00001', 'other'), '[]']),
@@ -127,6 +136,63 @@ class CaptchaTests(ApiCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['scraped_count'], 1)
         self.assertEqual(json.loads(self.calls[-1][1].body), {'UID': 'example', 'Session': 'term-1'})
+
+    def test_student_home_goes_directly_to_attendance_summary(self):
+        self.connect()
+        body = self.stage()
+        self.replies.extend([(302, '/StudentHome.aspx'), '<html>Welcome</html>', SUMMARY, json.dumps(ROWS)])
+        response = self.submit(body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['sync_status'], 'synced')
+        self.assertEqual(response.json()['scraped_count'], 1)
+        home, summary, report = [request for _, request in self.calls[4:]]
+        self.assertEqual(summary.headers['Referer'], home.url)
+        self.assertEqual((summary.method, urlsplit(summary.url).path), ('GET', '/frmStudentCourseWiseAttendanceSummary.aspx'))
+        self.assertEqual(report.headers['Referer'], summary.url)
+        snap = self.client.get('/portal/snapshot', headers=self.headers).json()
+        self.assertEqual(snap['snapshots'][0]['payload']['records'][0]['attendance_pct'], 80)
+
+    def test_student_home_with_login_form_still_requires_captcha(self):
+        self.connect()
+        body = self.stage()
+        self.replies.extend([(302, '/StudentHome.aspx'), CHALLENGE])
+        response = self.submit(body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['sync_status'], 'captcha_required')
+        self.assertFalse(self.client.get('/portal/snapshot', headers=self.headers).json()['snapshots'])
+
+    def test_student_home_tables_never_replace_summary_records(self):
+        self.connect()
+        body = self.stage()
+        courses = '<table><tr><td>Math</td><td>83%</td><td>9/10</td></tr></table>'
+        self.replies.extend([(302, '/StudentHome.aspx'), HOME_WIDGET, SUMMARY + courses, '{"d":"No Data Found"}'])
+        self.assertEqual(self.submit(body).status_code, 200)
+        snap = self.client.get('/portal/snapshot', headers=self.headers).json()
+        self.assertEqual([row['subject'] for row in snap['snapshots'][0]['payload']['records']], ['Math'])
+
+    def test_summary_tables_require_academic_data(self):
+        self.connect()
+        body = self.stage()
+        tables = '''<table><tr><th>Title</th><th>Posted</th><th>Link</th></tr>
+        <tr><td>Notice</td><td>Today</td><td>View</td></tr></table>
+        <table><tr><th>Folder</th><th>Read</th><th>Unread</th></tr>
+        <tr><td>Messages</td><td>3</td><td>2</td></tr></table>
+        <table><tr><td>Inbox</td><td>3</td><td>Open</td></tr>
+        <tr><td>News</td><td>Events</td><td>2</td></tr>
+        <tr><td>Archive</td><td>2026</td><td>12</td></tr>
+        <tr><td>Math</td><td>0%</td><td>-</td></tr>
+        <tr><td>Physics</td><td>-</td><td>0/10</td></tr>
+        <tr><td>Art</td><td>90</td><td>15</td></tr></table>
+        <table><tr><th>Course</th><th>Grade</th></tr><tr><td>Music</td><td>A</td></tr></table>'''
+        self.replies.extend([(302, '/StudentHome.aspx'), 'Welcome', tables])
+        self.assertEqual(self.submit(body).status_code, 200)
+        snap = self.client.get('/portal/snapshot', headers=self.headers).json()
+        self.assertEqual(snap['snapshots'][0]['payload']['records'], [
+            {'subject': 'Math', 'attendance_pct': 0},
+            {'subject': 'Physics', 'marks': 0, 'max_marks': 10},
+            {'subject': 'Art', 'attendance_pct': 90, 'marks': 15},
+            {'subject': 'Music', 'grade': 'A'},
+        ])
 
     def test_reload_needs_only_human_answer_and_saves_profile(self):
         self.connect(stay_logged_in=True)

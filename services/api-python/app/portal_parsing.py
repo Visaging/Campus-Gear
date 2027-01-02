@@ -279,13 +279,20 @@ def _course_row(headers, cells):
                 row[key] = n
     if 'code' in row:
         row.setdefault('subject', row['code'])
-    if 'subject' in row:
-        return row
-    if len(cells) >= 3 and cells[0]:
-        row = {'subject': cells[0], **_marks(cells[2])}
-        if (pct := _number(cells[1])) is not None:
-            row['attendance_pct'] = pct
-        return row
+    if headers:
+        if 'subject' in row and row.keys() & {'attendance_pct', 'marks', 'grade', 'sgpa', 'cgpa'}:
+            return row
+        return None
+
+    # Headerless legacy rows need a percentage, a score fraction, or both numeric fields.
+    if len(cells) < 3 or not cells[0]:
+        return None
+    marks = _marks(cells[2])
+    pct = _number(cells[1])
+    if pct is not None and 0 <= pct <= 100 and (cells[1].endswith('%') or marks):
+        return {'subject': cells[0], 'attendance_pct': pct, **marks}
+    if 'max_marks' in marks:
+        return {'subject': cells[0], **marks}
     return None
 
 
@@ -327,7 +334,7 @@ def _dashboard_page(html, expected_id):
     return doc
 
 
-def dashboard(html, rows, portal_id, landing_html=''):
+def dashboard(html, rows, portal_id, landing_html='', *, allow_landing_tables=False):
     """Return the portable snapshot and a separate inline avatar for the account."""
     doc = _dashboard_page(html, portal_id)
     landing = _dashboard_page(landing_html, portal_id or doc.uid) if landing_html else None
@@ -362,7 +369,8 @@ def dashboard(html, rows, portal_id, landing_html=''):
     attendance = [record for row in rows if (record := normalize_attendance(row))]
     if rows and not attendance and not any(_text(row, 'Code', 'SubjectCode', 'Title', 'Subject', 'name') for row in rows):
         raise ValueError('Unexpected dashboard rows')
-    if not attendance and landing is not None:
+    # StudentHome tables contain navigation, not course data. Still check its UID above.
+    if allow_landing_tables and not attendance and landing is not None:
         attendance, _ = _tables(landing.tables)
     return {'source': 'captcha_sync', 'automated': True, 'program': program, 'branch': branch,
             'semester': str(semester) if semester else None, 'cgpa': cgpa or None, 'profile': profile,

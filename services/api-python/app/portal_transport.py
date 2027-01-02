@@ -14,6 +14,7 @@ _log = logging.getLogger(__name__)
 _ORIGIN = 'https://students.cuchd.in'
 _LOGIN = _ORIGIN + '/Login.aspx'
 _LANDING = '/LandingPage.aspx'
+_STUDENT_HOME = '/StudentHome.aspx'
 _ATTENDANCE = '/frmStudentCourseWiseAttendanceSummary.aspx'
 _SUMMARY = _ORIGIN + _ATTENDANCE + '?type=etgkYfqBdH1fSfc255iYGw=='
 
@@ -145,11 +146,12 @@ def _on_login(html):
     return 'txtLoginPassword' in html or 'txtUserId' in html
 
 
-def _dashboard(session, landing_url, landing_html, portal_id):
-    init_url = _ORIGIN + _LANDING + '/ShowLandingPage'
-    final, _ = _request(session, init_url, stage='initialization', referer=landing_url, data={})
-    if final != init_url:
-        raise _invalid_response('initialization')
+def _dashboard(session, landing_url, landing_html, portal_id, *, legacy_landing):
+    if legacy_landing:
+        init_url = _ORIGIN + _LANDING + '/ShowLandingPage'
+        final, _ = _request(session, init_url, stage='initialization', referer=landing_url, data={})
+        if final != init_url:
+            raise _invalid_response('initialization')
     page_url, page = _request(session, _SUMMARY, stage='summary', referer=landing_url)
     html = page.decode('utf-8', errors='replace')
     if urlsplit(page_url).path.lower() != _ATTENDANCE.lower() or _on_login(html):
@@ -167,7 +169,7 @@ def _dashboard(session, landing_url, landing_html, portal_id):
         except ValueError:
             raise _invalid_response('report', 'invalid_format') from None
     try:
-        result, avatar = dashboard(html, rows, portal_id, landing_html)
+        result, avatar = dashboard(html, rows, portal_id, landing_html, allow_landing_tables=legacy_landing)
     except DashboardIdentityMismatch:
         raise _invalid_response('dashboard', 'identity_mismatch') from None
     except ValueError:
@@ -187,6 +189,6 @@ def submit(challenge: Challenge, portal_id: str, password: str, answer: str):
     path = urlsplit(url).path.lower()
     if path == '/login.aspx' or _on_login(html):
         return None
-    if path != _LANDING.lower():
+    if path not in (_LANDING.lower(), _STUDENT_HOME.lower()):
         raise _invalid_response('login')
-    return _dashboard(challenge.session, url, html, portal_id)
+    return _dashboard(challenge.session, url, html, portal_id, legacy_landing=path == _LANDING.lower())
