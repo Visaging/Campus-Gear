@@ -52,7 +52,7 @@ export const MockPaperRenderer: FC<MockPaperRendererProps> = ({ share }) => {
           <ol className="artifact-q-list">
             {questions.map((question, index) => {
               const marks = asNumber(question.marks, 0);
-              const seen = asNumber(question.year_seen, 0);
+              const questionYear = asNumber(question.year_seen, 0);
               const topic = asString(question.topic_name);
               return (
                 <li key={index} className="artifact-q">
@@ -63,7 +63,7 @@ export const MockPaperRenderer: FC<MockPaperRendererProps> = ({ share }) => {
                     items={[
                       marks ? `${fmtNum(marks)} marks` : null,
                       topic,
-                      seen ? `Appeared ${seen}×` : null,
+                      questionYear && questionYear !== year ? `Exam year: ${questionYear}` : null,
                     ]}
                   />
                 </li>

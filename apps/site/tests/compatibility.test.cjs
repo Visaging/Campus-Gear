@@ -81,6 +81,24 @@ test('both development defaults are local, including the public, anonymous share
   assert.equal(calls[1].auth, undefined);
 });
 
+test('shared mock papers show exam years once, never as appearance counts', () => {
+  const { MockPaperRenderer } = require('../app/s/components/renderers/MockPaperRenderer');
+  const payload = {
+    year: 2026,
+    questions: [
+      { question_text: 'Explain BFS.', marks: 8, topic_name: 'Graphs', year_seen: 2026 },
+      { question_text: 'Compare sorts.', year_seen: 2025 },
+      { question_text: 'Define a tree.', year_seen: 0 },
+    ],
+  };
+  const html = render(MockPaperRenderer, { share: { share_type: 'mock_paper', payload } });
+  assert.doesNotMatch(html, /Appeared|\d{4}×/);
+  assert.equal(html.match(/2026/g)?.length, 1);
+  assert.match(html, /8 marks · Graphs/);
+  assert.match(html, /Exam year: 2025/);
+  assert.doesNotMatch(html, /Exam year: 0/);
+});
+
 test('fallback shares recover the application owner, retaining paper IDs and filling owner references', async () => {
   api.setToken('student', false);
   for (const [share_type, ref_id] of [['mock_paper', 'paper'], ['portal_card', ''], ['streak_card', '']]) {
